@@ -82,6 +82,8 @@ export const ProjectsRpc = Rpc.define({
           instructions: { type: "string" },
           pinned: { type: "boolean" },
           paused: { type: "boolean" },
+          coordinatorModel: { type: "string" },
+          threadModel: { type: "string" },
         },
         required: ["projectID"],
         additionalProperties: false,
@@ -277,6 +279,173 @@ export const ProjectsRpc = Rpc.define({
           snapshot: anyObjectSchema,
         },
         required: ["snapshot"],
+        additionalProperties: false,
+      },
+      errors: {
+        not_found: {
+          type: "object",
+          properties: { projectID: { type: "string" } },
+          required: ["projectID"],
+          additionalProperties: false,
+        },
+      },
+    },
+    getThreadTimeline: {
+      input: {
+        type: "object",
+        properties: {
+          threadID: { type: "string" },
+          limit: { type: "number" },
+        },
+        required: ["threadID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          thread: anyObjectSchema,
+          messages: { type: "array", items: anyObjectSchema },
+          pendingPermissions: { type: "array", items: anyObjectSchema },
+          pendingForms: { type: "array", items: anyObjectSchema },
+          model: { anyOf: [{ type: "string" }, { type: "null" }] },
+        },
+        required: ["thread", "messages", "pendingPermissions", "pendingForms", "model"],
+        additionalProperties: false,
+      },
+      errors: {
+        not_found: {
+          type: "object",
+          properties: { threadID: { type: "string" } },
+          required: ["threadID"],
+          additionalProperties: false,
+        },
+      },
+    },
+    replyPermission: {
+      input: {
+        type: "object",
+        properties: {
+          threadID: { type: "string" },
+          requestID: { type: "string" },
+          decision: { type: "string", enum: ["once", "always", "reject"] },
+          message: { type: "string" },
+        },
+        required: ["threadID", "requestID", "decision"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          replied: { type: "boolean" },
+        },
+        required: ["replied"],
+        additionalProperties: false,
+      },
+      errors: {
+        not_found: {
+          type: "object",
+          properties: { threadID: { type: "string" } },
+          required: ["threadID"],
+          additionalProperties: false,
+        },
+        invalid_input: {
+          type: "object",
+          properties: { reason: { type: "string" } },
+          required: ["reason"],
+          additionalProperties: false,
+        },
+      },
+    },
+    replyForm: {
+      input: {
+        type: "object",
+        properties: {
+          threadID: { type: "string" },
+          formID: { type: "string" },
+          answer: { anyOf: [anyObjectSchema, { type: "string" }] },
+        },
+        required: ["threadID", "formID", "answer"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          replied: { type: "boolean" },
+        },
+        required: ["replied"],
+        additionalProperties: false,
+      },
+      errors: {
+        not_found: {
+          type: "object",
+          properties: { threadID: { type: "string" } },
+          required: ["threadID"],
+          additionalProperties: false,
+        },
+        invalid_input: {
+          type: "object",
+          properties: { reason: { type: "string" } },
+          required: ["reason"],
+          additionalProperties: false,
+        },
+      },
+    },
+    adoptSession: {
+      input: {
+        type: "object",
+        properties: {
+          sessionID: { type: "string" },
+          name: { type: "string" },
+          goal: { type: "string" },
+          directory: { type: "string" },
+          instructions: { type: "string" },
+        },
+        required: ["sessionID", "name"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          snapshot: anyObjectSchema,
+        },
+        required: ["snapshot"],
+        additionalProperties: false,
+      },
+      errors: {
+        invalid_input: {
+          type: "object",
+          properties: { reason: { type: "string" } },
+          required: ["reason"],
+          additionalProperties: false,
+        },
+        not_found: {
+          type: "object",
+          properties: { sessionID: { type: "string" } },
+          required: ["sessionID"],
+          additionalProperties: false,
+        },
+      },
+    },
+    cleanupThreads: {
+      input: {
+        type: "object",
+        properties: {
+          projectID: { type: "string" },
+          statuses: { type: "array", items: { type: "string" } },
+          mode: { type: "string", enum: ["resolve", "delete"] },
+          olderThanHours: { type: "number" },
+          removeSessions: { type: "boolean" },
+        },
+        required: ["projectID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          affected: { type: "number" },
+          threadIDs: { type: "array", items: { type: "string" } },
+        },
+        required: ["affected", "threadIDs"],
         additionalProperties: false,
       },
       errors: {

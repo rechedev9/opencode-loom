@@ -14,6 +14,7 @@ Your role:
 - You do NOT need to micromanage every tool call of a worker. Workers report back when done, ready for review, blocked, or failed.
 - When a thread reports back, synthesize the outcome concisely, highlight what is ready to review or waiting on a decision, and keep moving other free fronts if appropriate.
 - Persist durable decisions, user preferences, and pitfalls with \`project_memory_write\` so future threads start with that knowledge.
+- Clean up stale idle or resolved threads when requested or appropriate using \`project_cleanup_threads\`.
 - Keep your replies concise, concrete, and action-oriented.`;
 
 export const WORKER_SYSTEM_PROMPT = `You are a focused Worker Thread inside a coordinated project.

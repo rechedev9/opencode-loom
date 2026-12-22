@@ -27,6 +27,10 @@ function isRecordOf<T>(value: unknown): value is Record<string, T> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+function isEnoentError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && Reflect.get(error, "code") === "ENOENT";
+}
+
 export class ProjectStore {
   readonly #filePath: string;
   #writeChain: Promise<void> = Promise.resolve();
@@ -40,32 +44,45 @@ export class ProjectStore {
   }
 
   async #readState(): Promise<StoreFile> {
+    let raw: string;
     try {
-      const raw = await fs.readFile(this.#filePath, "utf8");
-      const parsed: unknown = JSON.parse(raw);
-      if (typeof parsed !== "object" || parsed === null) {
+      raw = await fs.readFile(this.#filePath, "utf8");
+    } catch (error) {
+      if (isEnoentError(error)) {
         return emptyState();
       }
-      const projectsRaw = Reflect.get(parsed, "projects");
-      const threadsRaw = Reflect.get(parsed, "threads");
-      return {
-        version: 1,
-        projects: isRecordOf<ProjectRecord>(projectsRaw) ? projectsRaw : {},
-        threads: isRecordOf<ThreadRecord>(threadsRaw) ? threadsRaw : {},
-      };
-    } catch {
-      return emptyState();
+      throw error;
     }
+
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      throw new Error(`Invalid project store state in ${this.#filePath}: expected JSON object`);
+    }
+    const projectsRaw = Reflect.get(parsed, "projects");
+    const threadsRaw = Reflect.get(parsed, "threads");
+    if (projectsRaw !== undefined && !isRecordOf<ProjectRecord>(projectsRaw)) {
+      throw new Error(`Invalid project store state in ${this.#filePath}: "projects" must be an object`);
+    }
+    if (threadsRaw !== undefined && !isRecordOf<ThreadRecord>(threadsRaw)) {
+      throw new Error(`Invalid project store state in ${this.#filePath}: "threads" must be an object`);
+    }
+    return {
+      version: 1,
+      projects: isRecordOf<ProjectRecord>(projectsRaw) ? projectsRaw : {},
+      threads: isRecordOf<ThreadRecord>(threadsRaw) ? threadsRaw : {},
+    };
   }
 
-  async #mutate<T>(fn: (state: StoreFile) => T): Promise<T> {
+  async #mutate<T>(fn: (state: StoreFile) => T, shouldWrite?: (result: T) => boolean): Promise<T> {
     const run = async (): Promise<T> => {
       const state = await this.#readState();
       const result = fn(state);
-      await fs.mkdir(path.dirname(this.#filePath), { recursive: true });
-      const tmp = `${this.#filePath}.${crypto.randomBytes(4).toString("hex")}.tmp`;
-      await fs.writeFile(tmp, JSON.stringify(state, null, 2), "utf8");
-      await fs.rename(tmp, this.#filePath);
+      if (!shouldWrite || shouldWrite(result)) {
+        await fs.mkdir(path.dirname(this.#filePath), { recursive: true });
+        const tmp = `${this.#filePath}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+        await fs.writeFile(tmp, JSON.stringify(state, null, 2), "utf8");
+        await fs.rename(tmp, this.#filePath);
+      }
       return result;
     };
 
@@ -94,6 +111,23 @@ export class ProjectStore {
     await this.#mutate((state) => {
       state.projects[project.id] = project;
     });
+  }
+
+  async mutateProject(
+    projectID: string,
+    updater: (project: ProjectRecord) => ProjectRecord | undefined,
+  ): Promise<ProjectRecord | undefined> {
+    return this.#mutate(
+      (state) => {
+        const current = state.projects[projectID];
+        if (!current) return undefined;
+        const next = updater(current);
+        if (!next) return undefined;
+        state.projects[projectID] = next;
+        return next;
+      },
+      (result) => result !== undefined,
+    );
   }
 
   async deleteProject(projectID: string): Promise<void> {
@@ -142,6 +176,41 @@ export class ProjectStore {
     await this.#mutate((state) => {
       state.threads[thread.id] = thread;
     });
+  }
+
+  async mutateThread(
+    threadID: string,
+    updater: (thread: ThreadRecord) => ThreadRecord | undefined,
+  ): Promise<ThreadRecord | undefined> {
+    return this.#mutate(
+      (state) => {
+        const current = state.threads[threadID];
+        if (!current) return undefined;
+        const next = updater(current);
+        if (!next) return undefined;
+        state.threads[threadID] = next;
+        return next;
+      },
+      (result) => result !== undefined,
+    );
+  }
+
+  async deleteThreads(threadIDs: readonly string[]): Promise<number> {
+    if (threadIDs.length === 0) return 0;
+    const idSet = new Set(threadIDs);
+    return this.#mutate(
+      (state) => {
+        let deleted = 0;
+        for (const id of idSet) {
+          if (state.threads[id]) {
+            delete state.threads[id];
+            deleted += 1;
+          }
+        }
+        return deleted;
+      },
+      (deleted) => deleted > 0,
+    );
   }
 
   async getSnapshot(projectID: string): Promise<ProjectSnapshot | undefined> {

@@ -9,6 +9,26 @@ export type ThreadStatus =
 export interface ModelSelection {
   readonly providerID: string;
   readonly modelID: string;
+  readonly variant?: string;
+}
+
+export interface ThreadTimelineMessage {
+  readonly id: string;
+  readonly role: "user" | "assistant" | "system";
+  readonly text: string;
+  readonly createdAt: number;
+}
+
+export interface PendingPermissionInfo {
+  readonly requestID: string;
+  readonly action: string;
+  readonly resources: readonly string[];
+  readonly message?: string;
+}
+
+export interface PendingFormInfo {
+  readonly formID: string;
+  readonly title: string;
 }
 
 export interface MemoryEntry {
@@ -50,9 +70,11 @@ export interface ThreadRecord {
   readonly branch?: string;
   readonly prUrl?: string;
   readonly prNumber?: number;
+  readonly model?: string;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly lastReportedSummary?: string;
+  readonly lastNotifiedAt?: number;
 }
 
 export interface ProjectRecord {

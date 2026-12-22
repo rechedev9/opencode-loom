@@ -1,0 +1,28 @@
+{
+  "name": "opencode-projects",
+  "version": "0.1.0",
+  "description": "Projects with a Coordinator chat, parallel worktree threads, shared memory, context, and artifacts for OpenCode V2 and OpenCode Desktop",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./rpc": "./src/rpc.ts",
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": [
+    "src",
+    "gui"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "typecheck:gui": "tsc -p gui/tsconfig.json --noEmit",
+    "test": "node --test src/**/*.test.ts"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.6.7"
+  },
+  "devDependencies": {
+    "@opencode/client": "2.6.7",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
+  }
+}

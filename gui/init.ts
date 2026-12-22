@@ -30,11 +30,28 @@ interface TimelineMessage {
   createdAt?: number;
 }
 
+type TodoStatus = "pending" | "in_progress" | "completed" | "cancelled";
+
+interface TimelineTodo {
+  id: string;
+  content: string;
+  status: TodoStatus;
+}
+
+interface ActiveStepInfo {
+  label: string;
+  tool?: string;
+  startedAt?: number;
+}
+
 interface ThreadTimelineState {
   loading: boolean;
   loaded: boolean;
   error: string | null;
+  sessionMissing: boolean;
   messages: TimelineMessage[];
+  todos: TimelineTodo[];
+  activeStep: ActiveStepInfo | null;
   pendingPermissions: PendingPermission[];
   model: string;
   updatedAt: number;
@@ -158,9 +175,25 @@ function getNumber(obj: unknown, key: string): number | undefined {
   return typeof value === "number" ? value : undefined;
 }
 
+function getBool(obj: unknown, key: string): boolean | undefined {
+  const value = getProp(obj, key);
+  return typeof value === "boolean" ? value : undefined;
+}
+
 function getArray(obj: unknown, key: string): unknown[] | undefined {
   const value = getProp(obj, key);
   return Array.isArray(value) ? value : undefined;
+}
+
+function isValidThreadStatus(value: unknown): value is ThreadStatus {
+  return (
+    value === "waiting_on_you" ||
+    value === "ready_for_review" ||
+    value === "working" ||
+    value === "landing" ||
+    value === "idle" ||
+    value === "resolved"
+  );
 }
 
 function unwrapRpc(json: unknown): unknown {
@@ -193,6 +226,25 @@ function formatModelRef(value: unknown): string {
   return variant ? `${providerID}/${modelID}#${variant}` : `${providerID}/${modelID}`;
 }
 
+function formatShortModelName(modelRef: string, catalog: ModelEntry[]): string {
+  const trimmed = modelRef.trim();
+  if (!trimmed) return "Modelo predeterminado";
+  const hashIdx = trimmed.indexOf("#");
+  const baseRef = hashIdx > 0 ? trimmed.slice(0, hashIdx) : trimmed;
+  const variant = hashIdx > 0 ? trimmed.slice(hashIdx + 1) : "";
+  const slashIdx = baseRef.indexOf("/");
+  if (slashIdx > 0 && slashIdx < baseRef.length - 1) {
+    const providerId = baseRef.slice(0, slashIdx);
+    const modelId = baseRef.slice(slashIdx + 1);
+    const match = catalog.find(
+      (entry) => entry.providerId === providerId && entry.modelId === modelId,
+    );
+    const label = match && match.name ? match.name : modelId;
+    return variant ? `${label} · ${variant}` : label;
+  }
+  return trimmed;
+}
+
 function formatRelativeTime(timestamp: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
   if (diffSec < 60) return "ahora";
@@ -201,6 +253,17 @@ function formatRelativeTime(timestamp: number): string {
   const diffHours = Math.floor(diffMin / 60);
   if (diffHours < 24) return `${diffHours}h`;
   return `${Math.floor(diffHours / 24)}d`;
+}
+
+function formatElapsedTime(timestamp: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+  if (diffSec < 60) return `${diffSec}s`;
+  const mins = Math.floor(diffSec / 60);
+  const secs = diffSec % 60;
+  if (mins < 60) return `${mins}m ${secs < 10 ? `0${secs}` : String(secs)}s`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return `${hours}h ${remMins < 10 ? `0${remMins}` : String(remMins)}m`;
 }
 
 function parseSinglePermission(raw: unknown): PendingPermission | null {
@@ -396,6 +459,116 @@ function parseTimelineMessages(payload: unknown): TimelineMessage[] {
   return result;
 }
 
+function parseTimelineTodos(payload: unknown): TimelineTodo[] {
+  const threadObj = getProp(payload, "thread");
+  const rawList = getArray(payload, "todos") ?? getArray(threadObj, "todos") ?? [];
+  const result: TimelineTodo[] = [];
+
+  for (let i = 0; i < rawList.length; i += 1) {
+    const item = rawList[i];
+    if (typeof item !== "object" || item === null) continue;
+    const content = (
+      getString(item, "content") ??
+      getString(item, "title") ??
+      getString(item, "text") ??
+      getString(item, "label") ??
+      ""
+    ).trim();
+    if (!content) continue;
+
+    const rawStatus = (getString(item, "status") ?? "pending").toLowerCase();
+    let status: TodoStatus = "pending";
+    if (rawStatus === "completed" || rawStatus === "done") {
+      status = "completed";
+    } else if (
+      rawStatus === "in_progress" ||
+      rawStatus === "in-progress" ||
+      rawStatus === "running" ||
+      rawStatus === "active"
+    ) {
+      status = "in_progress";
+    } else if (rawStatus === "cancelled" || rawStatus === "canceled") {
+      status = "cancelled";
+    }
+
+    const id = getString(item, "id") ?? `todo-${i}`;
+    result.push({ id, content, status });
+  }
+
+  return result;
+}
+
+function parseActiveStep(payload: unknown): ActiveStepInfo | null {
+  const threadObj = getProp(payload, "thread");
+  const raw = getProp(payload, "activeStep") ?? getProp(threadObj, "activeStep");
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed ? { label: trimmed } : null;
+  }
+  if (typeof raw !== "object" || raw === null) return null;
+  const label = (
+    getString(raw, "label") ??
+    getString(raw, "title") ??
+    getString(raw, "detail") ??
+    getString(raw, "tool") ??
+    ""
+  ).trim();
+  if (!label) return null;
+  const tool = getString(raw, "tool");
+  const startedAt =
+    getNumber(raw, "startedAt") ??
+    getNumber(raw, "since") ??
+    getNumber(raw, "timestamp");
+  return { label, tool, startedAt };
+}
+
+function extractEventSessionId(event: ServerEvent<unknown>): string | undefined {
+  const data = event.data;
+  const info = getProp(data, "info");
+  const part = getProp(data, "part");
+  const session = getProp(data, "session");
+  return (
+    getString(data, "sessionID") ??
+    getString(data, "sessionId") ??
+    getString(info, "sessionID") ??
+    getString(info, "sessionId") ??
+    getString(part, "sessionID") ??
+    getString(part, "sessionId") ??
+    getString(session, "id") ??
+    getString(data, "id")
+  );
+}
+
+function mergeThreadFromPayload(existing: ThreadRecord, raw: unknown): ThreadRecord {
+  if (typeof raw !== "object" || raw === null) return existing;
+  const nextStatusRaw = getProp(raw, "status");
+  const status: ThreadStatus = isValidThreadStatus(nextStatusRaw) ? nextStatusRaw : existing.status;
+  const subtitle = getString(raw, "subtitle") ?? existing.subtitle;
+  const waitingReason = getString(raw, "waitingReason");
+  const branch = getString(raw, "branch") ?? existing.branch;
+  const prUrl = getString(raw, "prUrl") ?? existing.prUrl;
+  const prNumber = getNumber(raw, "prNumber") ?? existing.prNumber;
+  const updatedAt = getNumber(raw, "updatedAt") ?? existing.updatedAt;
+  const lastReportedSummary =
+    getString(raw, "lastReportedSummary") ?? existing.lastReportedSummary;
+  const sessionID = getString(raw, "sessionID") ?? existing.sessionID;
+  const modelRef = formatModelRef(getProp(raw, "model"));
+
+  return {
+    ...existing,
+    sessionID,
+    status,
+    subtitle,
+    waitingReason: waitingReason !== undefined ? waitingReason : status === "waiting_on_you" ? existing.waitingReason : undefined,
+    branch,
+    prUrl,
+    prNumber,
+    model: modelRef || undefined,
+    updatedAt,
+    lastReportedSummary,
+  };
+}
+
 function statusIcon(status: ThreadStatus): UiNode {
   if (status === "working") {
     return ui.loader({ size: 12 });
@@ -427,7 +600,10 @@ function emptyTimelineState(): ThreadTimelineState {
     loading: false,
     loaded: false,
     error: null,
+    sessionMissing: false,
     messages: [],
+    todos: [],
+    activeStep: null,
     pendingPermissions: [],
     model: "",
     updatedAt: 0,
@@ -443,11 +619,13 @@ export default plugin.defineWindow((ctx) => {
   const Toast = ctx.GetService("Toast");
   const Menu = ctx.GetService("Menu");
   const Links = ctx.GetService("Links");
+  const Models = ctx.GetService("Models");
   const changed = ctx.CreateSignal();
 
   let projects: ProjectSummary[] = [];
   const snapshotsBySession = new Map<string, ProjectSnapshot>();
   const snapshotsByProject = new Map<string, ProjectSnapshot>();
+  const selectedThreadByProject = new Map<string, string>();
   const timelinesByThread = new Map<string, ThreadTimelineState>();
   const timelineInFlight = new Set<string>();
   const pendingPermissionBusy = new Set<string>();
@@ -458,10 +636,21 @@ export default plugin.defineWindow((ctx) => {
   let loading = false;
   let lastLoadedSessionId: string | null = null;
   let timelineRevision = 0;
+  let modelsCatalogVersion = 0;
+
+  // Live thread updates (throttled ~500ms) + working elapsed ticker
+  const LIVE_TIMELINE_THROTTLE_MS = 500;
+  let lastLiveTimelineFetchAt = 0;
+  let pendingLiveTimelineTask: TaskHandle | null = null;
+  let pendingLiveTimelineThreadId: string | null = null;
+  let liveElapsedTick = 0;
+  let liveElapsedTask: TaskHandle | null = null;
 
   let cleaningMode: "idle" | "resolved" | null = null;
   let creatingProject = false;
   let sendingReply = false;
+  let settingModelThreadId: string | null = null;
+  let deletingThreadId: string | null = null;
 
   // Settings dialog state
   let settingsProjectId: string | null = null;
@@ -521,6 +710,71 @@ export default plugin.defineWindow((ctx) => {
     applySessionOwnership(snapshot);
   }
 
+  function findThreadById(threadID: string): ThreadRecord | null {
+    const routedId = Sessions.Routed()?.id;
+    const routedSnap = routedId ? snapshotsBySession.get(routedId) : undefined;
+    if (routedSnap) {
+      const match = routedSnap.threads.find((t) => t.id === threadID);
+      if (match) return match;
+    }
+    for (const snap of snapshotsByProject.values()) {
+      const match = snap.threads.find((t) => t.id === threadID);
+      if (match) return match;
+    }
+    return null;
+  }
+
+  function applyThreadSnapshotUpdate(threadID: string, rawThread: unknown): void {
+    if (typeof rawThread !== "object" || rawThread === null) return;
+    for (const [projectId, snap] of snapshotsByProject.entries()) {
+      const idx = snap.threads.findIndex((t) => t.id === threadID);
+      if (idx === -1) continue;
+      const prev = snap.threads[idx];
+      if (!prev) continue;
+      const merged = mergeThreadFromPayload(prev, rawThread);
+      const nextThreads = snap.threads.map((t, i) => (i === idx ? merged : t));
+      const nextSnap: ProjectSnapshot = { project: snap.project, threads: nextThreads };
+      snapshotsByProject.set(projectId, nextSnap);
+      snapshotsBySession.set(nextSnap.project.coordinatorSessionID, nextSnap);
+      for (const item of nextThreads) {
+        snapshotsBySession.set(item.sessionID, nextSnap);
+      }
+      return;
+    }
+  }
+
+  function getOpenThreadForActiveProject(): ThreadRecord | null {
+    const routedId = Sessions.Routed()?.id;
+    const routedSnap = routedId ? snapshotsBySession.get(routedId) : undefined;
+    if (routedSnap) {
+      const remembered = selectedThreadByProject.get(routedSnap.project.id);
+      if (!remembered) return null;
+      return routedSnap.threads.find((t) => t.id === remembered) ?? null;
+    }
+    return selectedThreadId ? findThreadById(selectedThreadId) : null;
+  }
+
+  function ensureLiveElapsedTicker(): void {
+    const activeThread = getOpenThreadForActiveProject();
+    const shouldTick = Boolean(activeThread && activeThread.status === "working");
+    if (!shouldTick) {
+      if (liveElapsedTask) {
+        liveElapsedTask.cancel();
+        liveElapsedTask = null;
+      }
+      return;
+    }
+    if (liveElapsedTask) return;
+    liveElapsedTask = task.delay(1, () => {
+      liveElapsedTask = null;
+      const current = getOpenThreadForActiveProject();
+      if (!current || current.status !== "working") return;
+      liveElapsedTick += 1;
+      changed.Fire();
+      ensureLiveElapsedTicker();
+    });
+  }
+
   function loadThreadTimeline(threadID: string, silent = false): void {
     if (timelineInFlight.has(threadID)) return;
     timelineInFlight.add(threadID);
@@ -539,7 +793,7 @@ export default plugin.defineWindow((ctx) => {
       try {
         const res = await Server.RpcAsync<unknown>("projects", "getThreadTimeline", {
           threadID,
-          limit: 20,
+          limit: 30,
         });
         const current = timelinesByThread.get(threadID) ?? emptyTimelineState();
         if (!res.ok) {
@@ -548,11 +802,15 @@ export default plugin.defineWindow((ctx) => {
             loading: false,
             loaded: true,
             error: res.error ?? `Error ${res.status}`,
+            sessionMissing: res.status === 404 ? true : current.sessionMissing,
             updatedAt: Date.now(),
           });
         } else {
           const payload = unwrapRpc(res.json);
           const messages = parseTimelineMessages(payload);
+          const todos = parseTimelineTodos(payload);
+          const activeStep = parseActiveStep(payload);
+          const sessionMissing = getBool(payload, "sessionMissing") ?? false;
           const threadObj = getProp(payload, "thread");
           const payloadPerms = mergePermissions(
             extractPendingPermissions(payload),
@@ -563,11 +821,18 @@ export default plugin.defineWindow((ctx) => {
             formatModelRef(getProp(threadObj, "model")) ||
             current.model;
 
+          if (threadObj) {
+            applyThreadSnapshotUpdate(threadID, threadObj);
+          }
+
           timelinesByThread.set(threadID, {
             loading: false,
             loaded: true,
             error: null,
+            sessionMissing,
             messages,
+            todos,
+            activeStep,
             pendingPermissions: payloadPerms,
             model,
             updatedAt: Date.now(),
@@ -585,8 +850,36 @@ export default plugin.defineWindow((ctx) => {
       } finally {
         timelineInFlight.delete(threadID);
         timelineRevision += 1;
+        ensureLiveElapsedTicker();
         changed.Fire();
       }
+    });
+  }
+
+  function scheduleLiveTimelineReload(threadID: string): void {
+    const now = Date.now();
+    const elapsed = now - lastLiveTimelineFetchAt;
+    if (elapsed >= LIVE_TIMELINE_THROTTLE_MS && !timelineInFlight.has(threadID)) {
+      if (pendingLiveTimelineTask) {
+        pendingLiveTimelineTask.cancel();
+        pendingLiveTimelineTask = null;
+      }
+      pendingLiveTimelineThreadId = null;
+      lastLiveTimelineFetchAt = now;
+      loadThreadTimeline(threadID, true);
+      return;
+    }
+
+    pendingLiveTimelineThreadId = threadID;
+    if (pendingLiveTimelineTask) return;
+    const waitMs = Math.max(120, LIVE_TIMELINE_THROTTLE_MS - elapsed);
+    pendingLiveTimelineTask = task.delay(waitMs / 1000, () => {
+      pendingLiveTimelineTask = null;
+      const targetId = pendingLiveTimelineThreadId;
+      pendingLiveTimelineThreadId = null;
+      if (!targetId || targetId !== selectedThreadId) return;
+      lastLiveTimelineFetchAt = Date.now();
+      loadThreadTimeline(targetId, true);
     });
   }
 
@@ -619,7 +912,17 @@ export default plugin.defineWindow((ctx) => {
             const rawSnap = getProp(snapPayload, "snapshot");
             if (isProjectSnapshot(rawSnap)) {
               storeSnapshot(rawSnap);
-              if (
+              const rememberedId = selectedThreadByProject.get(rawSnap.project.id) ?? null;
+              if (rememberedId) {
+                if (rawSnap.threads.some((t) => t.id === rememberedId)) {
+                  selectedThreadId = rememberedId;
+                } else {
+                  selectedThreadByProject.delete(rawSnap.project.id);
+                  if (selectedThreadId === rememberedId) {
+                    selectedThreadId = null;
+                  }
+                }
+              } else if (
                 selectedThreadId &&
                 !rawSnap.threads.some((t) => t.id === selectedThreadId)
               ) {
@@ -637,6 +940,7 @@ export default plugin.defineWindow((ctx) => {
         lastError = String(err);
       } finally {
         loading = false;
+        ensureLiveElapsedTicker();
         changed.Fire();
         if (selectedThreadId) {
           loadThreadTimeline(selectedThreadId, true);
@@ -646,9 +950,12 @@ export default plugin.defineWindow((ctx) => {
   }
 
   function openProject(project: ProjectSummary): void {
-    selectedThreadId = null;
+    const remembered = selectedThreadByProject.get(project.id) ?? null;
+    selectedThreadId = remembered;
     Tabs.Open({ sessionId: project.coordinatorSessionID, focus: true });
     Layout.OpenPanel("overview");
+    ensureLiveElapsedTicker();
+    changed.Fire();
     refreshAll(project.coordinatorSessionID);
   }
 
@@ -658,9 +965,18 @@ export default plugin.defineWindow((ctx) => {
 
   function selectThread(thread: ThreadRecord): void {
     selectedThreadId = thread.id;
+    selectedThreadByProject.set(thread.projectID, thread.id);
     replyEditor.SetText("");
+    ensureLiveElapsedTicker();
     changed.Fire();
     loadThreadTimeline(thread.id, false);
+  }
+
+  function closeSelectedThread(projectId: string): void {
+    selectedThreadByProject.delete(projectId);
+    selectedThreadId = null;
+    ensureLiveElapsedTicker();
+    changed.Fire();
   }
 
   function openNewProjectDialog(): void {
@@ -685,6 +1001,359 @@ export default plugin.defineWindow((ctx) => {
     memoryContentEditor.SetText("");
     changed.Fire();
     Dialog.Open("project-settings");
+  }
+
+  function openProjectSettingsBySummary(project: ProjectSummary): void {
+    const cached = snapshotsByProject.get(project.id);
+    if (cached) {
+      openProjectSettings(cached);
+      return;
+    }
+    task.spawn(async () => {
+      const res = await Server.RpcAsync<unknown>("projects", "getProject", {
+        projectID: project.id,
+      });
+      if (!res.ok) {
+        Toast.Show({
+          title: res.error ?? "No se pudieron cargar los ajustes del proyecto",
+          variant: "error",
+        });
+        return;
+      }
+      const payload = unwrapRpc(res.json);
+      const rawSnap = getProp(payload, "snapshot");
+      if (isProjectSnapshot(rawSnap)) {
+        storeSnapshot(rawSnap);
+        openProjectSettings(rawSnap);
+      } else {
+        Toast.Show({ title: "No se encontró el proyecto", variant: "error" });
+      }
+    });
+  }
+
+  function handleToggleProjectPin(project: ProjectSummary): void {
+    const nextPinned = !project.pinned;
+    task.spawn(async () => {
+      const res = await Server.RpcAsync<unknown>("projects", "updateProject", {
+        projectID: project.id,
+        pinned: nextPinned,
+      });
+      if (!res.ok) {
+        Toast.Show({
+          title: res.error ?? "No se pudo actualizar el proyecto",
+          variant: "error",
+        });
+        return;
+      }
+      const payload = unwrapRpc(res.json);
+      const rawSnap = getProp(payload, "snapshot");
+      if (isProjectSnapshot(rawSnap)) {
+        storeSnapshot(rawSnap);
+      }
+      Toast.Show({
+        title: nextPinned ? "Proyecto fijado" : "Proyecto desfijado",
+        variant: "success",
+      });
+      refreshAll();
+    });
+  }
+
+  function handleToggleProjectPause(project: ProjectSummary): void {
+    const nextPaused = !project.paused;
+    task.spawn(async () => {
+      const res = await Server.RpcAsync<unknown>("projects", "updateProject", {
+        projectID: project.id,
+        paused: nextPaused,
+      });
+      if (!res.ok) {
+        Toast.Show({
+          title: res.error ?? "No se pudo cambiar el estado del proyecto",
+          variant: "error",
+        });
+        return;
+      }
+      const payload = unwrapRpc(res.json);
+      const rawSnap = getProp(payload, "snapshot");
+      if (isProjectSnapshot(rawSnap)) {
+        storeSnapshot(rawSnap);
+      }
+      Toast.Show({
+        title: nextPaused ? "Proyecto pausado" : "Proyecto reanudado",
+        variant: "success",
+      });
+      refreshAll();
+    });
+  }
+
+  function handleDeleteProject(project: ProjectSummary): void {
+    task.spawn(async () => {
+      const confirmed = await Dialog.ConfirmAsync({
+        title: `Eliminar "${project.name}"`,
+        body: "Se eliminará el proyecto y su lista de hilos registrados. Esta acción no se puede deshacer.",
+        confirmLabel: "Eliminar proyecto",
+        cancelLabel: "Cancelar",
+        destructive: true,
+      });
+      if (!confirmed) return;
+
+      const res = await Server.RpcAsync<unknown>("projects", "deleteProject", {
+        projectID: project.id,
+      });
+      if (!res.ok) {
+        Toast.Show({
+          title: res.error ?? "No se pudo eliminar el proyecto",
+          variant: "error",
+        });
+        return;
+      }
+
+      const deletedSnap = snapshotsByProject.get(project.id);
+      if (deletedSnap) {
+        snapshotsBySession.delete(deletedSnap.project.coordinatorSessionID);
+        for (const t of deletedSnap.threads) {
+          snapshotsBySession.delete(t.sessionID);
+          timelinesByThread.delete(t.id);
+          if (selectedThreadId === t.id) {
+            selectedThreadId = null;
+          }
+        }
+      }
+      snapshotsByProject.delete(project.id);
+      selectedThreadByProject.delete(project.id);
+      projects = projects.filter((item) => item.id !== project.id);
+      ensureLiveElapsedTicker();
+      changed.Fire();
+      Toast.Show({ title: `Proyecto "${project.name}" eliminado`, variant: "success" });
+      refreshAll();
+    });
+  }
+
+  function handleDeleteThread(thread: ThreadRecord, sessionId: string): void {
+    if (deletingThreadId === thread.id) return;
+    task.spawn(async () => {
+      const confirmed = await Dialog.ConfirmAsync({
+        title: "Borrar hilo",
+        body: `Se eliminará "${thread.title}" y su sesión asociada. Esta acción no se puede deshacer.`,
+        confirmLabel: "Borrar hilo",
+        cancelLabel: "Cancelar",
+        destructive: true,
+      });
+      if (!confirmed) return;
+
+      deletingThreadId = thread.id;
+      changed.Fire();
+      try {
+        let res = await Server.RpcAsync<unknown>("projects", "deleteThread", {
+          threadID: thread.id,
+          removeSession: true,
+        });
+        if (!res.ok && res.status === 400) {
+          res = await Server.RpcAsync<unknown>("projects", "deleteThread", {
+            threadID: thread.id,
+          });
+        }
+        if (!res.ok && res.status === 404) {
+          res = await Server.RpcAsync<unknown>("projects", "cleanupThreads", {
+            projectID: thread.projectID,
+            threadIDs: [thread.id],
+            mode: "delete",
+            removeSessions: true,
+          });
+        }
+        if (!res.ok) {
+          Toast.Show({
+            title: res.error ?? "No se pudo borrar el hilo",
+            variant: "error",
+          });
+        } else {
+          if (selectedThreadByProject.get(thread.projectID) === thread.id) {
+            selectedThreadByProject.delete(thread.projectID);
+          }
+          if (selectedThreadId === thread.id) {
+            selectedThreadId = null;
+          }
+          timelinesByThread.delete(thread.id);
+          Toast.Show({ title: "Hilo eliminado", variant: "success" });
+          refreshAll(sessionId);
+        }
+      } finally {
+        deletingThreadId = null;
+        ensureLiveElapsedTicker();
+        changed.Fire();
+      }
+    });
+  }
+
+  function handleSetThreadModel(thread: ThreadRecord, model: string, sessionId: string): void {
+    if (settingModelThreadId === thread.id) return;
+    settingModelThreadId = thread.id;
+    changed.Fire();
+    task.spawn(async () => {
+      try {
+        const res = await Server.RpcAsync<unknown>("projects", "setThreadModel", {
+          threadID: thread.id,
+          model,
+        });
+        if (!res.ok) {
+          Toast.Show({
+            title: res.error ?? "No se pudo cambiar el modelo del hilo",
+            variant: "error",
+          });
+        } else {
+          const cached = timelinesByThread.get(thread.id);
+          if (cached) {
+            timelinesByThread.set(thread.id, {
+              ...cached,
+              model,
+            });
+            timelineRevision += 1;
+          }
+          const payload = unwrapRpc(res.json);
+          const updatedThread = getProp(payload, "thread");
+          if (updatedThread) {
+            applyThreadSnapshotUpdate(thread.id, updatedThread);
+          }
+          Toast.Show({
+            title: model
+              ? `Modelo actualizado: ${formatShortModelName(model, Models.List())}`
+              : "Modelo restablecido al predeterminado",
+            variant: "success",
+          });
+          refreshAll(sessionId);
+          loadThreadTimeline(thread.id, true);
+        }
+      } finally {
+        settingModelThreadId = null;
+        changed.Fire();
+      }
+    });
+  }
+
+  function openThreadModelPicker(
+    thread: ThreadRecord,
+    currentModelRef: string,
+    projectDefaultModel: string,
+    anchorKey: string,
+    sessionId: string,
+  ): void {
+    task.spawn(async () => {
+      const catalog = Models.List();
+      const normalizedCurrent = currentModelRef.includes("#")
+        ? currentModelRef.slice(0, currentModelRef.indexOf("#"))
+        : currentModelRef;
+
+      const byProvider = new Map<string, { label: string; entries: ModelEntry[] }>();
+      for (const entry of catalog) {
+        const key = entry.providerId;
+        const existing = byProvider.get(key);
+        if (existing) {
+          existing.entries.push(entry);
+        } else {
+          byProvider.set(key, {
+            label: entry.providerName || entry.providerId,
+            entries: [entry],
+          });
+        }
+      }
+
+      const providerGroups = Array.from(byProvider.entries()).sort((a, b) => {
+        const aSelected = normalizedCurrent.startsWith(`${a[0]}/`) ? 0 : 1;
+        const bSelected = normalizedCurrent.startsWith(`${b[0]}/`) ? 0 : 1;
+        if (aSelected !== bSelected) return aSelected - bSelected;
+        return a[1].label.localeCompare(b[1].label);
+      });
+
+      const items: MenuEntry[] = [
+        {
+          id: "__default__",
+          title: "Predeterminado del proyecto",
+          detail: projectDefaultModel
+            ? formatShortModelName(projectDefaultModel, catalog)
+            : undefined,
+          checked: !formatModelRef(thread.model) && !currentModelRef,
+        },
+      ];
+
+      if (providerGroups.length > 0) {
+        items.push({ kind: "separator" });
+        const useSubmenus = catalog.length > 18 && providerGroups.length > 1;
+        for (const [, group] of providerGroups) {
+          const sortedEntries = [...group.entries].sort((a, b) =>
+            (a.name || a.modelId).localeCompare(b.name || b.modelId),
+          );
+          if (useSubmenus) {
+            const hasActive = sortedEntries.some(
+              (entry) => `${entry.providerId}/${entry.modelId}` === normalizedCurrent,
+            );
+            items.push({
+              id: `provider:${group.label}`,
+              title: group.label,
+              detail: String(sortedEntries.length),
+              checked: hasActive,
+              children: sortedEntries.map((entry) => {
+                const ref = `${entry.providerId}/${entry.modelId}`;
+                return {
+                  id: ref,
+                  title: entry.name || entry.modelId,
+                  detail: entry.free ? "gratis" : undefined,
+                  checked: normalizedCurrent === ref,
+                };
+              }),
+            });
+          } else {
+            items.push({ kind: "group", title: group.label });
+            for (const entry of sortedEntries) {
+              const ref = `${entry.providerId}/${entry.modelId}`;
+              items.push({
+                id: ref,
+                title: entry.name || entry.modelId,
+                detail: entry.free ? "gratis" : undefined,
+                checked: normalizedCurrent === ref,
+              });
+            }
+          }
+        }
+      }
+
+      items.push({ kind: "separator" });
+      items.push({
+        id: "__custom__",
+        title: "Escribir modelo manualmente...",
+        icon: "edit",
+      });
+
+      const picked = await Menu.OpenAsync({
+        anchorKey,
+        side: "top",
+        align: "end",
+        minWidth: 240,
+        label: "Modelo del hilo",
+        items,
+      });
+
+      if (!picked) return;
+      if (picked === "__default__") {
+        handleSetThreadModel(thread, "", sessionId);
+        return;
+      }
+      if (picked === "__custom__") {
+        const entered = await Dialog.PromptAsync({
+          title: "Modelo del hilo",
+          body: "Introduce la referencia del modelo (ej. provider/model o provider/model#high).",
+          initial: currentModelRef,
+          placeholder: "google-ai-plan/gemini-4-neon#high",
+          confirmLabel: "Aplicar",
+          cancelLabel: "Cancelar",
+        });
+        if (entered === null) return;
+        const trimmed = entered.trim();
+        if (!trimmed) return;
+        handleSetThreadModel(thread, trimmed, sessionId);
+        return;
+      }
+      if (picked.startsWith("provider:")) return;
+      handleSetThreadModel(thread, picked, sessionId);
+    });
   }
 
   function handleReplyPermission(
@@ -842,6 +1511,20 @@ export default plugin.defineWindow((ctx) => {
           });
         } else {
           replyEditor.SetText("");
+          const payload = unwrapRpc(res.json);
+          const updatedThread = getProp(payload, "thread");
+          if (updatedThread) {
+            applyThreadSnapshotUpdate(thread.id, updatedThread);
+          }
+          const cached = timelinesByThread.get(thread.id);
+          if (cached && (cached.sessionMissing || cached.error)) {
+            timelinesByThread.set(thread.id, {
+              ...cached,
+              sessionMissing: false,
+              error: null,
+            });
+            timelineRevision += 1;
+          }
           refreshAll(sessionId);
           loadThreadTimeline(thread.id, true);
         }
@@ -1045,6 +1728,76 @@ export default plugin.defineWindow((ctx) => {
     );
   }
 
+  function renderChecklistCard(todos: TimelineTodo[]): UiNode {
+    const completedCount = todos.filter((item) => item.status === "completed").length;
+    return ui.frame(
+      {
+        key: "thread-checklist-card",
+        direction: "col",
+        w: "full",
+        px: 10,
+        py: 8,
+        gap: 6,
+        radius: 8,
+        fill: "surface-1",
+        border: "border-weak",
+        borderWidth: 1,
+      },
+      [
+        ui.row({ w: "full", align: "center", justify: "between", gap: 6 }, [
+          ui.row({ align: "center", gap: 5 }, [
+            ui.icon("checklist", { size: 12, color: "icon-weak" }),
+            ui.text("Pasos", LABEL_MUTED),
+          ]),
+          ui.text(`${completedCount}/${todos.length}`, {
+            size: 11,
+            color: "text-faint",
+            tabular: true,
+            noWrap: true,
+          }),
+        ]),
+        ui.col({ w: "full", gap: 5 }, [
+          ...todos.map((item) => {
+            const indicator =
+              item.status === "completed"
+                ? ui.icon("circle-check", { size: 13, tone: "success" })
+                : item.status === "in_progress"
+                  ? ui.loader({ size: 12 })
+                  : item.status === "cancelled"
+                    ? ui.icon("circle-x", { size: 13, color: "icon-weaker" })
+                    : ui.box({
+                        w: 11,
+                        h: 11,
+                        mt: 2,
+                        radius: 6,
+                        border: "icon-weaker",
+                        borderWidth: 1,
+                        shrink: false,
+                      });
+
+            return ui.row({ key: item.id, w: "full", align: "start", gap: 7 }, [
+              ui.box({ pt: 1, shrink: false }, [indicator]),
+              ui.text(item.content, {
+                size: 12,
+                weight: item.status === "in_progress" ? "medium" : "regular",
+                color:
+                  item.status === "in_progress"
+                    ? "text-strong"
+                    : item.status === "cancelled"
+                      ? "text-weaker"
+                      : "text-weak",
+                wrap: true,
+                grow: 1,
+                shrink: true,
+                minW: 0,
+              }),
+            ]);
+          }),
+        ]),
+      ],
+    );
+  }
+
   function renderThreadDetail(
     view: View,
     snap: ProjectSnapshot,
@@ -1056,59 +1809,13 @@ export default plugin.defineWindow((ctx) => {
       extractPendingPermissions(thread),
       timeline.pendingPermissions,
     );
-    const threadModelLabel =
-      formatModelRef(thread.model) ||
-      timeline.model ||
-      formatModelRef(snap.project.threadModel) ||
-      "Modelo predeterminado";
-
-    const statusActionButton =
-      thread.status === "working"
-        ? ui.button({
-            text: "Parar",
-            icon: "stop",
-            size: "small",
-            variant: "ghost",
-            onPress: view.Handler(() => {
-              task.spawn(async () => {
-                await Server.RpcAsync("projects", "stopThread", { threadID: thread.id });
-                refreshAll(sessionId);
-              });
-            }),
-          })
-        : thread.status !== "resolved"
-          ? ui.button({
-              text: "Resolver",
-              icon: "check",
-              size: "small",
-              variant: "ghost",
-              onPress: view.Handler(() => {
-                task.spawn(async () => {
-                  await Server.RpcAsync("projects", "setThreadStatus", {
-                    threadID: thread.id,
-                    status: "resolved",
-                    subtitle: "Resuelto",
-                  });
-                  refreshAll(sessionId);
-                });
-              }),
-            })
-          : ui.button({
-              text: "Reabrir",
-              icon: "refresh",
-              size: "small",
-              variant: "ghost",
-              onPress: view.Handler(() => {
-                task.spawn(async () => {
-                  await Server.RpcAsync("projects", "setThreadStatus", {
-                    threadID: thread.id,
-                    status: "idle",
-                    subtitle: "Reabierto",
-                  });
-                  refreshAll(sessionId);
-                });
-              }),
-            });
+    const projectDefaultModel = formatModelRef(snap.project.threadModel);
+    const activeModelRef =
+      formatModelRef(thread.model) || timeline.model || projectDefaultModel;
+    const modelCatalog = Models.List();
+    const shortModelLabel = formatShortModelName(activeModelRef, modelCatalog);
+    const modelAnchorKey = `thread-model-btn-${thread.id}`;
+    const menuAnchorKey = `thread-more-menu-${thread.id}`;
 
     const timelineNodes: UiNode[] = [];
 
@@ -1243,7 +1950,27 @@ export default plugin.defineWindow((ctx) => {
       }
     }
 
-    const canSend = !sendingReply && replyEditor.Text().trim().length > 0;
+    if (timeline.sessionMissing) {
+      timelineNodes.push(
+        ui.row({ key: `session-archived-${thread.id}`, w: "full", align: "center", gap: 6, py: 2 }, [
+          ui.icon("info", { size: 11, color: "icon-weaker" }),
+          ui.text("Sesión archivada · escribe abajo para continuar este hilo.", {
+            size: 11,
+            color: "text-weaker",
+            wrap: true,
+          }),
+        ]),
+      );
+    }
+
+    const hasReplyText = replyEditor.Text().trim().length > 0;
+    const canSend = !sendingReply && hasReplyText;
+    const showStopAction = thread.status === "working" && !hasReplyText;
+    const activeLabel =
+      timeline.activeStep?.label || thread.subtitle || "Trabajando...";
+    const elapsedSince = timeline.activeStep?.startedAt ?? thread.updatedAt;
+    const busyModel = settingModelThreadId === thread.id;
+    const busyDeleting = deletingThreadId === thread.id;
 
     return ui.col({ w: "full", h: "full", fill: "bg-base" }, [
       // ZONE 1: Fixed slim header (shrink: false)
@@ -1251,15 +1978,12 @@ export default plugin.defineWindow((ctx) => {
         ui.row({ w: "full", px: 8, py: 7, align: "center", justify: "between", gap: 6 }, [
           ui.row({ align: "center", gap: 6, grow: 1, shrink: true, minW: 0 }, [
             ui.iconButton({
-              icon: "arrow-left",
+              icon: "chevron-left",
               size: "small",
               variant: "ghost",
               label: "Volver a hilos",
               help: "Volver a la lista de hilos",
-              onPress: view.Handler(() => {
-                selectedThreadId = null;
-                changed.Fire();
-              }),
+              onPress: view.Handler(() => closeSelectedThread(snap.project.id)),
             }),
             statusIcon(thread.status),
             ui.text(thread.title, {
@@ -1273,22 +1997,91 @@ export default plugin.defineWindow((ctx) => {
               minW: 0,
             }),
           ]),
-          ui.row({ align: "center", gap: 4, shrink: false }, [
-            ui.iconButton({
-              icon: "square-arrow-top-right",
-              size: "small",
-              variant: "ghost",
-              label: "Abrir pestaña",
-              help: "Abrir hilo en pestaña completa",
-              onPress: view.Handler(() => openThreadTab(thread)),
+          ui.iconButton({
+            key: menuAnchorKey,
+            icon: "outline-dots",
+            size: "small",
+            variant: "ghost",
+            label: "Opciones del hilo",
+            help: "Opciones del hilo",
+            disabled: busyDeleting,
+            menuTrigger: true,
+            onPress: view.Handler(async () => {
+              const items: MenuEntry[] = [
+                {
+                  id: "open-tab",
+                  title: "Abrir en pestaña",
+                  icon: "square-arrow-top-right",
+                },
+              ];
+
+              if (thread.status === "working") {
+                items.push({
+                  id: "stop",
+                  title: "Parar",
+                  icon: "stop",
+                });
+              }
+
+              if (thread.status !== "resolved") {
+                items.push({
+                  id: "resolve",
+                  title: "Resolver",
+                  icon: "check",
+                });
+              } else {
+                items.push({
+                  id: "reopen",
+                  title: "Reabrir",
+                  icon: "refresh",
+                });
+              }
+
+              items.push({ kind: "separator" });
+              items.push({
+                id: "delete",
+                title: "Borrar hilo",
+                icon: "trash",
+                danger: true,
+              });
+
+              const picked = await Menu.OpenAsync({
+                anchorKey: menuAnchorKey,
+                side: "bottom",
+                align: "end",
+                label: "Opciones del hilo",
+                items,
+              });
+
+              if (picked === "open-tab") {
+                openThreadTab(thread);
+              } else if (picked === "stop") {
+                await Server.RpcAsync("projects", "stopThread", { threadID: thread.id });
+                refreshAll(sessionId);
+              } else if (picked === "resolve") {
+                await Server.RpcAsync("projects", "setThreadStatus", {
+                  threadID: thread.id,
+                  status: "resolved",
+                  subtitle: "Resuelto",
+                });
+                refreshAll(sessionId);
+              } else if (picked === "reopen") {
+                await Server.RpcAsync("projects", "setThreadStatus", {
+                  threadID: thread.id,
+                  status: "idle",
+                  subtitle: "Reabierto",
+                });
+                refreshAll(sessionId);
+              } else if (picked === "delete") {
+                handleDeleteThread(thread, sessionId);
+              }
             }),
-            statusActionButton,
-          ]),
+          }),
         ]),
         ui.divider(),
       ]),
 
-      // ZONE 2: Scrollable middle timeline (grow: 1, shrink: true, minH: 0, scrollY: true)
+      // ZONE 2: Scrollable middle timeline (grow: 1, shrink: true, minH: 0, scrollY: true, stickBottom: true)
       ui.col(
         {
           key: `thread-timeline-${thread.id}`,
@@ -1303,59 +2096,134 @@ export default plugin.defineWindow((ctx) => {
           gap: 10,
         },
         [
-          // Subtitle + PR pill + Branch metadata
-          ui.col({ w: "full", gap: 6 }, [
-            ui.text(thread.waitingReason ?? thread.subtitle, {
-              size: 11,
-              color: thread.status === "waiting_on_you" ? "status-warning" : "text-weak",
-              wrap: true,
-            }),
-            ...(thread.prNumber || thread.branch
-              ? [
-                  ui.row({ w: "full", align: "center", gap: 6, wrap: true }, [
-                    ...(thread.prNumber
-                      ? [
-                          ui.pill({
-                            text: `#${thread.prNumber}`,
-                            icon: "github",
-                            tone: "success",
-                            help: thread.prUrl ?? `Pull Request #${thread.prNumber}`,
-                            onPress: thread.prUrl
-                              ? view.Handler(() => {
-                                  const url = thread.prUrl;
-                                  if (url) Links.Open({ href: url, sessionId });
-                                })
-                              : undefined,
-                          }),
-                        ]
-                      : []),
-                    ...(thread.branch
-                      ? [
-                          ui.badge({
-                            text: thread.branch,
-                            icon: "branch",
-                            variant: "neutral",
-                            mono: true,
-                          }),
-                        ]
-                      : []),
-                  ]),
-                ]
-              : []),
-          ]),
+          // Waiting reason callout if waiting on user (and no permission cards already explain it)
+          ...(thread.status === "waiting_on_you" && thread.waitingReason && combinedPermissions.length === 0
+            ? [
+                ui.frame(
+                  {
+                    key: `waiting-${thread.id}`,
+                    direction: "row",
+                    w: "full",
+                    px: 10,
+                    py: 7,
+                    gap: 6,
+                    radius: 6,
+                    align: "center",
+                    fill: "status-warning-bg",
+                    border: "border-weak",
+                    borderWidth: 1,
+                  },
+                  [
+                    ui.icon("circle-exclamation", { size: 12, tone: "warning" }),
+                    ui.text(thread.waitingReason, {
+                      size: 11,
+                      color: "text-strong",
+                      wrap: true,
+                      grow: 1,
+                      shrink: true,
+                      minW: 0,
+                    }),
+                  ],
+                ),
+              ]
+            : []),
 
-          // Pending permissions cards
+          // Checklist / todos card
+          ...(timeline.todos.length > 0 ? [renderChecklistCard(timeline.todos)] : []),
+
+          // Conversation messages or elegant summary fallback
+          ...timelineNodes,
+
+          // Pending permissions cards (near bottom so always visible with stickBottom)
           ...combinedPermissions.map((perm) =>
             renderPermissionCard(view, thread.id, perm, sessionId, false),
           ),
 
-          // Conversation messages or summary fallback
-          ...timelineNodes,
+          // Live working status indicator at bottom
+          ...(thread.status === "working"
+            ? [
+                ui.row(
+                  {
+                    key: `live-status-${thread.id}`,
+                    w: "full",
+                    align: "center",
+                    justify: "between",
+                    gap: 8,
+                    px: 8,
+                    py: 6,
+                    radius: 6,
+                    fill: "surface-1",
+                  },
+                  [
+                    ui.row({ align: "center", gap: 6, grow: 1, shrink: true, minW: 0 }, [
+                      ui.loader({ size: 12 }),
+                      ui.text(activeLabel, {
+                        size: 11,
+                        color: "text-weak",
+                        noWrap: true,
+                        truncate: true,
+                        grow: 1,
+                        shrink: true,
+                        minW: 0,
+                      }),
+                    ]),
+                    ui.text(formatElapsedTime(elapsedSince), {
+                      size: 11,
+                      color: "text-weaker",
+                      tabular: true,
+                      noWrap: true,
+                      shrink: false,
+                    }),
+                  ],
+                ),
+              ]
+            : []),
         ],
       ),
 
-      // ZONE 3: Fixed bottom composer (shrink: false)
+      // ZONE 3: Fixed bottom (floating green #PR pill + compact composer + model selector)
       ui.col({ w: "full", shrink: false, fill: "bg-base" }, [
+        ...(thread.prNumber
+          ? [
+              ui.row({ w: "full", px: 10, pt: 6, pb: 4, align: "center", justify: "start" }, [
+                ui.row(
+                  {
+                    key: `pr-pill-${thread.id}`,
+                    align: "center",
+                    gap: 5,
+                    px: 9,
+                    py: 3,
+                    radius: 12,
+                    fill: "status-success-bg",
+                    border: "border-weak",
+                    borderWidth: 1,
+                    hover: thread.prUrl ? "surface-hover" : undefined,
+                    cursor: thread.prUrl ? "pointer" : "default",
+                    help: thread.prUrl ?? `Pull Request #${thread.prNumber}`,
+                    onPress: thread.prUrl
+                      ? view.Handler(() => {
+                          const url = thread.prUrl;
+                          if (url) Links.Open({ href: url, sessionId });
+                        })
+                      : undefined,
+                  },
+                  [
+                    ui.icon("github", { size: 12, tone: "success" }),
+                    ui.text(`#${thread.prNumber}`, {
+                      size: 11,
+                      weight: "semibold",
+                      color: "status-success",
+                      mono: true,
+                      noWrap: true,
+                    }),
+                    ...(thread.prUrl
+                      ? [ui.icon("arrow-up-right", { size: 11, tone: "success" })]
+                      : []),
+                  ],
+                ),
+              ]),
+            ]
+          : []),
         ui.divider(),
         ui.col({ w: "full", px: 10, py: 8, gap: 6 }, [
           ui.row({ w: "full", align: "end", gap: 6 }, [
@@ -1370,28 +2238,92 @@ export default plugin.defineWindow((ctx) => {
                 onSubmit: view.Handler(() => submitThreadReply(thread, sessionId)),
               }),
             ]),
-            ui.button({
-              text: sendingReply ? "..." : "Enviar",
-              icon: "arrow-up",
-              size: "small",
-              variant: "primary",
-              disabled: !canSend,
-              loading: sendingReply,
-              onPress: view.Handler(() => submitThreadReply(thread, sessionId)),
-            }),
+            ...(showStopAction
+              ? [
+                  ui.button({
+                    text: "Parar",
+                    icon: "stop",
+                    size: "small",
+                    variant: "outline",
+                    help: "Detener ejecución del hilo",
+                    onPress: view.Handler(() => {
+                      task.spawn(async () => {
+                        await Server.RpcAsync("projects", "stopThread", {
+                          threadID: thread.id,
+                        });
+                        refreshAll(sessionId);
+                      });
+                    }),
+                  }),
+                ]
+              : [
+                  ui.button({
+                    text: sendingReply ? "..." : "Enviar",
+                    icon: "arrow-up",
+                    size: "small",
+                    variant: "primary",
+                    disabled: !canSend,
+                    loading: sendingReply,
+                    onPress: view.Handler(() => submitThreadReply(thread, sessionId)),
+                  }),
+                ]),
           ]),
           ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
-            ui.row({ align: "center", gap: 4, grow: 1, shrink: true, minW: 0 }, [
-              ui.icon("models", { size: 11, color: "icon-weaker" }),
-              ui.text(threadModelLabel, {
-                size: 10,
-                color: "text-weaker",
-                mono: true,
-                noWrap: true,
-                truncate: true,
-              }),
-            ]),
-            ui.text("Ctrl+Enter", { size: 10, color: "text-weaker", noWrap: true }),
+            ...(thread.branch
+              ? [
+                  ui.row({ align: "center", gap: 4, grow: 1, shrink: true, minW: 0 }, [
+                    ui.icon("branch", { size: 10, color: "icon-weaker" }),
+                    ui.text(thread.branch, {
+                      size: 10,
+                      color: "text-weaker",
+                      mono: true,
+                      noWrap: true,
+                      truncate: true,
+                      grow: 1,
+                      shrink: true,
+                      minW: 0,
+                    }),
+                  ]),
+                ]
+              : [ui.text("Ctrl+Enter", { size: 10, color: "text-weaker", noWrap: true })]),
+            ui.row(
+              {
+                key: modelAnchorKey,
+                align: "center",
+                gap: 4,
+                px: 6,
+                py: 3,
+                radius: 5,
+                hover: "surface-hover",
+                cursor: busyModel ? "default" : "pointer",
+                disabled: busyModel,
+                menuTrigger: true,
+                shrink: false,
+                help: activeModelRef || "Seleccionar modelo del hilo",
+                onPress: view.Handler(() =>
+                  openThreadModelPicker(
+                    thread,
+                    activeModelRef,
+                    projectDefaultModel,
+                    modelAnchorKey,
+                    sessionId,
+                  ),
+                ),
+              },
+              [
+                busyModel
+                  ? ui.loader({ size: 10 })
+                  : ui.icon("models", { size: 11, color: "icon-weaker" }),
+                ui.text(shortModelLabel, {
+                  size: 11,
+                  color: "text-weak",
+                  noWrap: true,
+                  truncate: true,
+                  maxW: 170,
+                }),
+                ui.icon("chevron-down", { size: 10, color: "icon-weaker" }),
+              ],
+            ),
           ]),
         ]),
       ]),
@@ -1894,8 +2826,23 @@ export default plugin.defineWindow((ctx) => {
     refreshAll();
   });
 
+  Server.OnEvent("session.", { allServers: true }).Connect((event) => {
+    const openThread = getOpenThreadForActiveProject();
+    if (!openThread) return;
+    const eventSessionId = extractEventSessionId(event);
+    if (!eventSessionId || eventSessionId !== openThread.sessionID) return;
+    scheduleLiveTimelineReload(openThread.id);
+  });
+
+  Models.Changed.Connect(() => {
+    modelsCatalogVersion += 1;
+    changed.Fire();
+  });
+
   Sessions.RoutedChanged.Connect((session) => {
-    selectedThreadId = null;
+    const snap = session?.id ? snapshotsBySession.get(session.id) : undefined;
+    selectedThreadId = snap ? (selectedThreadByProject.get(snap.project.id) ?? null) : null;
+    ensureLiveElapsedTicker();
     refreshAll(session?.id);
   });
 
@@ -2352,60 +3299,142 @@ export default plugin.defineWindow((ctx) => {
               ? [ui.box({ px: 6, py: 4 }, [ui.text("Sin proyectos", TEXT_FAINT)])]
               : projects.map((project) => {
                   const isActive = project.id === activeProjectId;
+                  const menuAnchorKey = `sidebar-project-menu-${project.id}`;
                   return ui.row(
                     {
                       key: project.id,
                       w: "full",
-                      px: 6,
-                      py: 5,
+                      pl: 2,
+                      pr: 2,
+                      py: 1,
                       radius: 6,
                       align: "center",
                       justify: "between",
-                      gap: 6,
+                      gap: 2,
                       selected: isActive,
                       hover: "surface-hover",
-                      press: "surface-press",
-                      cursor: "pointer",
-                      onPress: view.Handler(() => openProject(project)),
+                      hoverGroup: true,
                     },
                     [
-                      ui.row({ align: "center", gap: 7, grow: 1, shrink: true, minW: 0 }, [
-                        ui.icon("folder", {
-                          size: 13,
-                          color: isActive ? "icon-strong" : "icon-weak",
-                        }),
-                        ui.text(project.name, {
-                          size: 12,
-                          weight: isActive ? "semibold" : "regular",
-                          color: isActive ? "text-strong" : "text-chrome",
-                          noWrap: true,
-                          truncate: true,
+                      ui.row(
+                        {
+                          align: "center",
+                          justify: "between",
+                          gap: 6,
                           grow: 1,
                           shrink: true,
                           minW: 0,
-                        }),
-                      ]),
-                      ui.row({ align: "center", gap: 4, shrink: false }, [
-                        ...(project.waitingCount > 0
-                          ? [
-                              ui.badge({
-                                text: String(project.waitingCount),
-                                variant: "warning",
-                              }),
-                            ]
-                          : project.workingCount > 0
-                            ? [
-                                ui.loader({ size: 10 }),
-                                ui.text(String(project.workingCount), {
-                                  size: 11,
-                                  color: "text-weaker",
-                                  tabular: true,
-                                }),
-                              ]
-                            : project.paused
+                          px: 4,
+                          py: 4,
+                          radius: 5,
+                          press: "surface-press",
+                          cursor: "pointer",
+                          help: project.directory || project.name,
+                          onPress: view.Handler(() => openProject(project)),
+                        },
+                        [
+                          ui.row({ align: "center", gap: 7, grow: 1, shrink: true, minW: 0 }, [
+                            ui.icon("folder", {
+                              size: 13,
+                              color: isActive ? "icon-strong" : "icon-weak",
+                            }),
+                            ui.text(project.name, {
+                              size: 12,
+                              weight: isActive ? "semibold" : "regular",
+                              color: isActive ? "text-strong" : "text-chrome",
+                              noWrap: true,
+                              truncate: true,
+                              grow: 1,
+                              shrink: true,
+                              minW: 0,
+                            }),
+                          ]),
+                          ui.row({ align: "center", gap: 4, shrink: false }, [
+                            ...(project.waitingCount > 0
+                              ? [
+                                  ui.badge({
+                                    text: String(project.waitingCount),
+                                    variant: "warning",
+                                  }),
+                                ]
+                              : []),
+                            ...(project.workingCount > 0
+                              ? [
+                                  ui.loader({ size: 10 }),
+                                  ui.text(String(project.workingCount), {
+                                    size: 11,
+                                    color: "text-weaker",
+                                    tabular: true,
+                                  }),
+                                ]
+                              : []),
+                            ...(project.waitingCount === 0 &&
+                            project.workingCount === 0 &&
+                            project.paused
                               ? [ui.badge({ text: "Pausa", variant: "subtle" })]
                               : []),
-                      ]),
+                          ]),
+                        ],
+                      ),
+                      ui.iconButton({
+                        key: menuAnchorKey,
+                        icon: "outline-dots",
+                        size: "small",
+                        variant: "ghost",
+                        label: `Acciones de ${project.name}`,
+                        help: "Acciones del proyecto",
+                        menuTrigger: true,
+                        shrink: false,
+                        onPress: view.Handler(async () => {
+                          const picked = await Menu.OpenAsync({
+                            anchorKey: menuAnchorKey,
+                            side: "right",
+                            align: "start",
+                            label: project.name,
+                            items: [
+                              {
+                                id: "open",
+                                title: "Abrir",
+                                icon: "folder",
+                              },
+                              {
+                                id: "settings",
+                                title: "Ajustes",
+                                icon: "settings-gear",
+                              },
+                              { kind: "separator" },
+                              {
+                                id: "toggle-pin",
+                                title: project.pinned ? "Desfijar" : "Fijar",
+                                icon: "status",
+                              },
+                              {
+                                id: "toggle-pause",
+                                title: project.paused ? "Reanudar" : "Pausar",
+                                icon: project.paused ? "refresh" : "stop",
+                              },
+                              { kind: "separator" },
+                              {
+                                id: "delete",
+                                title: "Eliminar",
+                                icon: "trash",
+                                danger: true,
+                              },
+                            ],
+                          });
+                          if (picked === "open") {
+                            openProject(project);
+                          } else if (picked === "settings") {
+                            openProjectSettingsBySummary(project);
+                          } else if (picked === "toggle-pin") {
+                            handleToggleProjectPin(project);
+                          } else if (picked === "toggle-pause") {
+                            handleToggleProjectPause(project);
+                          } else if (picked === "delete") {
+                            handleDeleteProject(project);
+                          }
+                        }),
+                      }),
                     ],
                   );
                 })),
@@ -2509,11 +3538,19 @@ export default plugin.defineWindow((ctx) => {
         refreshAll(props.sessionId);
       }
       const snap = snapshotsBySession.get(props.sessionId);
+      const activeSelectedId = snap
+        ? (selectedThreadByProject.get(snap.project.id) ?? null)
+        : null;
+      const selectedThread =
+        snap && activeSelectedId
+          ? (snap.threads.find((t) => t.id === activeSelectedId) ?? null)
+          : null;
+      const workingTick = selectedThread && selectedThread.status === "working" ? liveElapsedTick : 0;
       const filterText = filterEditor.Text();
 
       return view.Memo(
         "overview-panel",
-        `${props.sessionId}:${activeTab}:${selectedThreadId ?? ""}:${filterEditor.Version()}:${replyEditor.Version()}:${version}:${timelineRevision}:${projects.length}:${loading}:${sendingReply}:${cleaningMode ?? ""}:${pendingPermissionBusy.size}:${lastError ?? ""}`,
+        `${props.sessionId}:${activeTab}:${activeSelectedId ?? ""}:${filterEditor.Version()}:${replyEditor.Version()}:${version}:${timelineRevision}:${modelsCatalogVersion}:${workingTick}:${projects.length}:${loading}:${sendingReply}:${cleaningMode ?? ""}:${settingModelThreadId ?? ""}:${deletingThreadId ?? ""}:${pendingPermissionBusy.size}:${lastError ?? ""}`,
         () => {
           // Non-project session fallback
           if (!snap) {
@@ -2599,10 +3636,6 @@ export default plugin.defineWindow((ctx) => {
           }
 
           // Embedded thread view (strict 3-zone layout)
-          const selectedThread = selectedThreadId
-            ? snap.threads.find((t) => t.id === selectedThreadId) ?? null
-            : null;
-
           if (selectedThread) {
             return renderThreadDetail(view, snap, selectedThread, props.sessionId);
           }

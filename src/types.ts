@@ -19,6 +19,19 @@ export interface ThreadTimelineMessage {
   readonly createdAt: number;
 }
 
+export type ThreadTodoStatus = "pending" | "in_progress" | "completed" | "cancelled";
+
+export interface ThreadTodoItem {
+  readonly id: string;
+  readonly content: string;
+  readonly status: ThreadTodoStatus;
+}
+
+export interface ActiveStepInfo {
+  readonly label: string;
+  readonly startedAt?: number;
+}
+
 export interface PendingPermissionInfo {
   readonly requestID: string;
   readonly action: string;

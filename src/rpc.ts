@@ -235,6 +235,40 @@ export const ProjectsRpc = Rpc.define({
         },
       },
     },
+    setThreadModel: {
+      input: {
+        type: "object",
+        properties: {
+          threadID: { type: "string" },
+          model: { type: "string" },
+        },
+        required: ["threadID", "model"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          thread: anyObjectSchema,
+          model: { anyOf: [{ type: "string" }, { type: "null" }] },
+        },
+        required: ["thread", "model"],
+        additionalProperties: false,
+      },
+      errors: {
+        not_found: {
+          type: "object",
+          properties: { threadID: { type: "string" } },
+          required: ["threadID"],
+          additionalProperties: false,
+        },
+        invalid_input: {
+          type: "object",
+          properties: { reason: { type: "string" } },
+          required: ["reason"],
+          additionalProperties: false,
+        },
+      },
+    },
     writeMemory: {
       input: {
         type: "object",
@@ -305,11 +339,23 @@ export const ProjectsRpc = Rpc.define({
         properties: {
           thread: anyObjectSchema,
           messages: { type: "array", items: anyObjectSchema },
+          todos: { type: "array", items: anyObjectSchema },
+          activeStep: { anyOf: [anyObjectSchema, { type: "null" }] },
           pendingPermissions: { type: "array", items: anyObjectSchema },
           pendingForms: { type: "array", items: anyObjectSchema },
           model: { anyOf: [{ type: "string" }, { type: "null" }] },
+          sessionMissing: { type: "boolean" },
         },
-        required: ["thread", "messages", "pendingPermissions", "pendingForms", "model"],
+        required: [
+          "thread",
+          "messages",
+          "todos",
+          "activeStep",
+          "pendingPermissions",
+          "pendingForms",
+          "model",
+          "sessionMissing",
+        ],
         additionalProperties: false,
       },
       errors: {

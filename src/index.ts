@@ -16,6 +16,7 @@ import {
 import { ProjectsRpc } from "./rpc.ts";
 import { ProjectStore } from "./store.ts";
 import type {
+  ActiveStepInfo,
   ArtifactRecord,
   ModelSelection,
   PendingFormInfo,
@@ -24,6 +25,8 @@ import type {
   ThreadRecord,
   ThreadStatus,
   ThreadTimelineMessage,
+  ThreadTodoItem,
+  ThreadTodoStatus,
 } from "./types.ts";
 
 const execFileAsync = promisify(execFile);
@@ -34,6 +37,84 @@ const MAX_RECONNECT_BACKOFF_MS = 15000;
 const NOTIFY_FALLBACK_DEDUP_MS = 30000;
 const AUTO_RESOLVE_IDLE_HOURS = 7 * 24;
 const AUTO_RESOLVE_INTERVAL_MS = 60 * 60 * 1000;
+const TECHNICAL_NOISE_PATTERNS = [/^Instructions updated\b/i, /^Herramientas:\s*/i];
+
+type TrackedEventType =
+  | "session.execution.started"
+  | "session.execution.succeeded"
+  | "session.execution.failed"
+  | "session.execution.interrupted"
+  | "session.idle"
+  | "permission.asked"
+  | "permission.replied"
+  | "form.created"
+  | "form.replied"
+  | "form.cancelled";
+
+export interface ProjectsPluginContext {
+  readonly location: { readonly directory: string };
+  readonly session: Pick<
+    Plugin.Context["session"],
+    | "create"
+    | "get"
+    | "remove"
+    | "switchAgent"
+    | "switchModel"
+    | "prompt"
+    | "synthetic"
+    | "interrupt"
+    | "update"
+    | "context"
+  > & {
+    readonly form: Pick<Plugin.Context["session"]["form"], "list" | "get" | "reply">;
+    readonly instructions: {
+      readonly entry: Pick<Plugin.Context["session"]["instructions"]["entry"], "put">;
+    };
+  };
+  readonly permission: Pick<Plugin.Context["permission"], "list" | "reply">;
+  readonly agent: Pick<Plugin.Context["agent"], "transform">;
+  readonly tool: Pick<Plugin.Context["tool"], "transform" | "hook">;
+  readonly rpc: Pick<Plugin.Context["rpc"], "register">;
+  readonly event: {
+    readonly subscribe: (options?: {
+      readonly types?: ReadonlyArray<TrackedEventType>;
+      readonly signal?: AbortSignal;
+    }) => AsyncIterable<{ readonly type: string }>;
+  };
+}
+
+export function normalizeDir(dir: string, platform: NodeJS.Platform = process.platform): string {
+  const trimmed = dir.trim();
+  if (!trimmed) return "";
+  const isWin = platform === "win32" || /^[a-zA-Z]:[\\/]/.test(trimmed);
+  const pathMod = isWin ? path.win32 : path.posix;
+  let normalized = pathMod.normalize(trimmed).replace(/\\/g, "/");
+  if (normalized.length > 1 && !/^[a-zA-Z]:\/$/.test(normalized)) {
+    normalized = normalized.replace(/\/+$/, "");
+  }
+  return isWin ? normalized.toLowerCase() : normalized;
+}
+
+export function isSameDir(
+  a: string | undefined,
+  b: string | undefined,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (!a || !b) return false;
+  return normalizeDir(a, platform) === normalizeDir(b, platform);
+}
+
+export function threadLocation(
+  thread: Pick<ThreadRecord, "directory" | "worktreeDirectory">,
+): { readonly location: { readonly directory: string } } {
+  return { location: { directory: thread.worktreeDirectory ?? thread.directory } };
+}
+
+export function projectLocation(
+  project: Pick<ProjectRecord, "directory">,
+): { readonly location: { readonly directory: string } } {
+  return { location: { directory: project.directory } };
+}
 
 async function createGitWorktree(
   repoDir: string,
@@ -139,7 +220,7 @@ function summarizeToolActivity(tool: string, input: unknown): string | undefined
   return undefined;
 }
 
-function parseModelRef(
+export function parseModelRef(
   value: string | undefined,
 ): { providerID: string; id: string; variant?: string } | undefined {
   if (!value?.trim()) return undefined;
@@ -176,11 +257,186 @@ function modelSelectionToRef(
     : { providerID: selection.providerID, id: selection.modelID };
 }
 
-function formatModelRef(
+export function formatModelRef(
   ref: { providerID: string; id: string; variant?: string } | undefined,
 ): string | undefined {
   if (!ref) return undefined;
   return ref.variant ? `${ref.providerID}/${ref.id}#${ref.variant}` : `${ref.providerID}/${ref.id}`;
+}
+
+function isTechnicalNoiseMessage(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  return TECHNICAL_NOISE_PATTERNS.some((pattern) => pattern.test(trimmed));
+}
+
+function parseTodoStatus(value: string | undefined, completedFlag?: boolean): ThreadTodoStatus {
+  switch (value?.trim().toLowerCase()) {
+    case "pending":
+    case "todo":
+      return "pending";
+    case "in_progress":
+    case "in-progress":
+    case "working":
+    case "running":
+      return "in_progress";
+    case "completed":
+    case "done":
+      return "completed";
+    case "cancelled":
+    case "canceled":
+      return "cancelled";
+    default:
+      return completedFlag === true ? "completed" : "pending";
+  }
+}
+
+function parseTodoList(raw: unknown): ThreadTodoItem[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const items: ThreadTodoItem[] = [];
+  for (let index = 0; index < raw.length; index += 1) {
+    const entry = raw[index];
+    if (typeof entry !== "object" || entry === null) continue;
+    const content = (
+      readString(entry, "content") ??
+      readString(entry, "text") ??
+      readString(entry, "title") ??
+      readString(entry, "label") ??
+      ""
+    ).trim();
+    if (!content) continue;
+    const id = readString(entry, "id")?.trim() || `todo_${index + 1}`;
+    const status = parseTodoStatus(readString(entry, "status"), readBool(entry, "completed"));
+    items.push({ id, content, status });
+  }
+  return items;
+}
+
+function isTodoToolName(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return (
+    lower === "todo" ||
+    lower === "todowrite" ||
+    lower === "todo_write" ||
+    lower === "todo-write" ||
+    lower === "todoread" ||
+    lower === "todo_read" ||
+    lower.endsWith(".todo") ||
+    lower.endsWith(".todowrite") ||
+    lower.endsWith(".todo_write") ||
+    lower.endsWith("/todo") ||
+    lower.endsWith("/todowrite")
+  );
+}
+
+function extractTodosFromToolPart(part: unknown): ThreadTodoItem[] | undefined {
+  const name = readString(part, "name");
+  if (!name || !isTodoToolName(name)) return undefined;
+  const state = prop(part, "state");
+  if (typeof state !== "object" || state === null) return undefined;
+  const status = readString(state, "status");
+  if (status === "streaming") return undefined;
+
+  const input = prop(state, "input");
+  const fromInput = parseTodoList(prop(input, "todos") ?? prop(input, "items"));
+  if (fromInput !== undefined) return fromInput;
+
+  const metadata = prop(state, "metadata");
+  const fromMeta = parseTodoList(prop(metadata, "todos") ?? prop(metadata, "items"));
+  if (fromMeta !== undefined) return fromMeta;
+
+  const content = prop(state, "content");
+  if (Array.isArray(content)) {
+    for (const item of content) {
+      if (readString(item, "type") !== "text") continue;
+      const text = readString(item, "text")?.trim();
+      if (!text || (!text.startsWith("[") && !text.startsWith("{"))) continue;
+      try {
+        const parsed: unknown = JSON.parse(text);
+        const list = Array.isArray(parsed)
+          ? parseTodoList(parsed)
+          : parseTodoList(prop(parsed, "todos") ?? prop(parsed, "items"));
+        if (list !== undefined) return list;
+      } catch {
+        // Ignore non-JSON tool output text.
+      }
+    }
+  }
+  return undefined;
+}
+
+export interface ExtractedTimelineResult {
+  readonly messages: ThreadTimelineMessage[];
+  readonly todos: ThreadTodoItem[];
+  readonly latestModel?: string;
+}
+
+export function extractTimelineAndTodos(
+  contextMessages: Awaited<ReturnType<Plugin.Context["session"]["context"]>>,
+): ExtractedTimelineResult {
+  const messages: ThreadTimelineMessage[] = [];
+  let todos: ThreadTodoItem[] = [];
+  let latestModel: string | undefined;
+
+  for (const msg of contextMessages) {
+    switch (msg.type) {
+      case "user": {
+        const text = msg.text.trim();
+        if (text && !isTechnicalNoiseMessage(text)) {
+          messages.push({
+            id: msg.id,
+            role: "user",
+            text,
+            createdAt: msg.time.created,
+          });
+        }
+        break;
+      }
+      case "assistant": {
+        latestModel = formatModelRef(msg.model) ?? latestModel;
+        const textParts: string[] = [];
+        for (const part of msg.content) {
+          if (part.type === "text" && part.text.trim()) {
+            textParts.push(part.text.trim());
+          } else if (part.type === "tool") {
+            const extractedTodos = extractTodosFromToolPart(part);
+            if (extractedTodos !== undefined) {
+              todos = extractedTodos;
+            }
+          }
+        }
+        const text = textParts.join("\n\n").trim();
+        if (text && !isTechnicalNoiseMessage(text)) {
+          messages.push({
+            id: msg.id,
+            role: "assistant",
+            text,
+            createdAt: msg.time.created,
+          });
+        }
+        break;
+      }
+      case "model-switched": {
+        latestModel = formatModelRef(msg.model) ?? latestModel;
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  return { messages, todos, latestModel };
+}
+
+export function buildActiveStep(
+  thread: Pick<ThreadRecord, "status" | "subtitle" | "updatedAt">,
+  startedAt?: number,
+): ActiveStepInfo | null {
+  if (thread.status !== "working") return null;
+  return {
+    label: thread.subtitle.trim() || "Trabajando...",
+    startedAt: startedAt ?? thread.updatedAt,
+  };
 }
 
 function parseThreadStatus(value: unknown): ThreadStatus | undefined {
@@ -271,17 +527,19 @@ function extractSessionID(event: unknown): string | undefined {
   return readString(event, "sessionID") ?? readString(prop(event, "data"), "sessionID");
 }
 
-export default Plugin.define({
-  id: "opencode-projects",
-  async setup(ctx) {
-    const store = new ProjectStore();
+export async function setupProjectsPlugin(
+  ctx: ProjectsPluginContext,
+  store: ProjectStore = new ProjectStore(),
+): Promise<() => Promise<void>> {
     const disposables: Array<() => Promise<void> | void> = [];
     const notifiedInCurrentTurn = new Set<string>();
     const turnStartedAtByThread = new Map<string, number>();
+    const stepStartedAtByThread = new Map<string, number>();
 
     const markTurnStarted = (threadID: string, timestamp: number = Date.now()): void => {
       notifiedInCurrentTurn.delete(threadID);
       turnStartedAtByThread.set(threadID, timestamp);
+      stepStartedAtByThread.set(threadID, timestamp);
     };
 
     const wasNotifiedInCurrentTurn = (thread: ThreadRecord): boolean => {
@@ -387,7 +645,7 @@ export default Plugin.define({
       const coordinator = await ctx.session.create({
         title: input.name.trim(),
         agent: COORDINATOR_AGENT_ID,
-        location: { directory },
+        ...projectLocation({ directory }),
         metadata: {
           source: "opencode-projects",
           role: "coordinator",
@@ -439,7 +697,6 @@ export default Plugin.define({
 
       let worktreeDirectory: string | undefined;
       let branch = input.branch?.trim() || undefined;
-      let targetDirectory = project.directory;
 
       if (input.isolate) {
         const worktreeName = `${slugify(input.title)}-${crypto.randomBytes(2).toString("hex")}`;
@@ -447,7 +704,6 @@ export default Plugin.define({
         try {
           worktreeDirectory = await createGitWorktree(project.directory, worktreeName, requestedBranch);
           branch = requestedBranch;
-          targetDirectory = worktreeDirectory;
         } catch {
           branch = undefined;
           // Fall back to project directory if repository does not support worktrees.
@@ -460,7 +716,7 @@ export default Plugin.define({
         title: input.title.trim(),
         agent: WORKER_AGENT_ID,
         model: parsedModel,
-        location: { directory: targetDirectory },
+        ...threadLocation({ directory: project.directory, worktreeDirectory }),
         metadata: {
           source: "opencode-projects",
           role: "worker",
@@ -501,6 +757,125 @@ export default Plugin.define({
 
       await emitChange(project.id, "thread_spawned", thread.id);
       return thread;
+    };
+
+    const recreateWorkerSession = async (
+      thread: ThreadRecord,
+      project: ProjectRecord | undefined,
+    ): Promise<ThreadRecord> => {
+      const parsedModel = parseModelRef(thread.model) ?? modelSelectionToRef(project?.threadModel);
+      const modelLabel = formatModelRef(parsedModel) ?? thread.model;
+      let usedWorktree = thread.worktreeDirectory;
+      let workerSession;
+      try {
+        workerSession = await ctx.session.create({
+          title: thread.title,
+          agent: WORKER_AGENT_ID,
+          model: parsedModel,
+          ...threadLocation(thread),
+          metadata: {
+            source: "opencode-projects",
+            role: "worker",
+            projectID: thread.projectID,
+            recoveredFromSessionID: thread.sessionID,
+          },
+        });
+      } catch (error) {
+        if (!thread.worktreeDirectory) {
+          throw error;
+        }
+        usedWorktree = undefined;
+        workerSession = await ctx.session.create({
+          title: thread.title,
+          agent: WORKER_AGENT_ID,
+          model: parsedModel,
+          location: { directory: thread.directory },
+          metadata: {
+            source: "opencode-projects",
+            role: "worker",
+            projectID: thread.projectID,
+            recoveredFromSessionID: thread.sessionID,
+          },
+        });
+      }
+
+      const recoveredAt = Date.now();
+      const updated = await store.mutateThread(thread.id, (current) => ({
+        ...current,
+        sessionID: workerSession.id,
+        worktreeDirectory: usedWorktree,
+        model: modelLabel,
+        updatedAt: recoveredAt,
+      }));
+      const recovered: ThreadRecord = updated ?? {
+        ...thread,
+        sessionID: workerSession.id,
+        worktreeDirectory: usedWorktree,
+        model: modelLabel,
+        updatedAt: recoveredAt,
+      };
+
+      const contextSections: string[] = [];
+      if (project) {
+        contextSections.push(buildWorkerContextBlock(project, recovered));
+      }
+      if (recovered.goal.trim()) {
+        contextSections.push(`## Original Thread Goal\n${recovered.goal.trim()}`);
+      }
+      if (recovered.lastReportedSummary?.trim()) {
+        contextSections.push(
+          `## Last Reported Summary (from previous session)\n${recovered.lastReportedSummary.trim()}`,
+        );
+      }
+      if (contextSections.length > 0) {
+        try {
+          await ctx.session.instructions.entry.put({
+            sessionID: recovered.sessionID,
+            key: PROJECT_CONTEXT_KEY,
+            value: contextSections.join("\n\n"),
+          });
+        } catch {
+          // Ignore if instructions entry injection fails.
+        }
+      }
+
+      return recovered;
+    };
+
+    const deliverMessageToThread = async (
+      threadID: string,
+      message: string,
+      workingSubtitle: string,
+    ): Promise<ThreadRecord | undefined> => {
+      const now = Date.now();
+      const updated = await store.mutateThread(threadID, (current) => ({
+        ...current,
+        status: "working",
+        subtitle: workingSubtitle,
+        waitingReason: undefined,
+        updatedAt: now,
+      }));
+      if (!updated) return undefined;
+      markTurnStarted(updated.id, now);
+
+      let activeThread = updated;
+      try {
+        await ctx.session.prompt({
+          sessionID: activeThread.sessionID,
+          text: message,
+        });
+      } catch {
+        const project = await store.getProject(activeThread.projectID);
+        activeThread = await recreateWorkerSession(activeThread, project);
+        await ctx.session.prompt({
+          sessionID: activeThread.sessionID,
+          text: message,
+        });
+      }
+
+      await syncCoordinatorContext(activeThread.projectID);
+      await emitChange(activeThread.projectID, "thread_messaged", activeThread.id);
+      return activeThread;
     };
 
     const cleanupThreads = async (input: {
@@ -560,6 +935,7 @@ export default Plugin.define({
           }
           notifiedInCurrentTurn.delete(thread.id);
           turnStartedAtByThread.delete(thread.id);
+          stepStartedAtByThread.delete(thread.id);
           deletedIDs.push(thread.id);
         }
         const affected = await store.deleteThreads(deletedIDs);
@@ -575,14 +951,19 @@ export default Plugin.define({
         if (thread.worktreeDirectory) {
           removedWorktree = await removeCleanGitWorktree(thread.directory, thread.worktreeDirectory);
         }
-        const updated = await store.mutateThread(thread.id, (current) => ({
-          ...current,
-          status: "resolved",
-          subtitle,
-          waitingReason: undefined,
-          worktreeDirectory: removedWorktree ? undefined : current.worktreeDirectory,
-          updatedAt: Date.now(),
-        }));
+        const updated = await store.mutateThread(thread.id, (current) => {
+          if (!statusSet.has(current.status) || (cutoff !== undefined && current.updatedAt > cutoff)) {
+            return undefined;
+          }
+          return {
+            ...current,
+            status: "resolved",
+            subtitle,
+            waitingReason: undefined,
+            worktreeDirectory: removedWorktree ? undefined : current.worktreeDirectory,
+            updatedAt: Date.now(),
+          };
+        });
         if (updated) {
           resolvedIDs.push(updated.id);
         }
@@ -688,22 +1069,8 @@ export default Plugin.define({
           const threadID = readString(rawInput, "threadID");
           const message = readString(rawInput, "message");
           if (!threadID || !message) return { content: "threadID and message are required." };
-          const now = Date.now();
-          const updated = await store.mutateThread(threadID, (current) => ({
-            ...current,
-            status: "working",
-            subtitle: "Procesando seguimiento",
-            waitingReason: undefined,
-            updatedAt: now,
-          }));
+          const updated = await deliverMessageToThread(threadID, message, "Procesando seguimiento");
           if (!updated) return { content: `Thread ${threadID} not found.` };
-          markTurnStarted(updated.id, now);
-          await ctx.session.prompt({
-            sessionID: updated.sessionID,
-            text: message,
-          });
-          await syncCoordinatorContext(updated.projectID);
-          await emitChange(updated.projectID, "thread_messaged", updated.id);
           return { content: `Sent message to thread ${updated.title} (${updated.id}).` };
         },
       });
@@ -725,7 +1092,13 @@ export default Plugin.define({
           if (!threadID) return { content: "threadID is required." };
           const thread = await store.getThread(threadID);
           if (!thread) return { content: `Thread ${threadID} not found.` };
-          const messages = await ctx.session.context({ sessionID: thread.sessionID });
+          let sessionMissing = false;
+          let messages: Awaited<ReturnType<Plugin.Context["session"]["context"]>> = [];
+          try {
+            messages = await ctx.session.context({ sessionID: thread.sessionID });
+          } catch {
+            sessionMissing = true;
+          }
           const limit = readNumber(rawInput, "limit") ?? 6;
           const max = Math.max(1, Math.min(20, limit));
           const recent = messages.slice(-max);
@@ -733,6 +1106,7 @@ export default Plugin.define({
             content: JSON.stringify(
               {
                 thread,
+                sessionMissing,
                 recentMessageCount: recent.length,
                 recent,
               },
@@ -791,6 +1165,10 @@ export default Plugin.define({
             };
           });
           if (!updated) return { content: "Current session is not a tracked project thread." };
+
+          if (updated.status === "working") {
+            stepStartedAtByThread.set(updated.id, updated.updatedAt);
+          }
 
           await syncCoordinatorContext(updated.projectID);
           await emitChange(updated.projectID, "thread_status_reported", updated.id);
@@ -977,6 +1355,7 @@ export default Plugin.define({
       if (event.tool.startsWith("project_")) return;
       const found = await store.findThreadBySession(event.sessionID);
       if (!found) return;
+      if (!isSameDir(ctx.location.directory, found.worktreeDirectory ?? found.directory)) return;
       const subtitle = summarizeToolActivity(event.tool, event.input);
       if (!subtitle) return;
       const updated = await store.mutateThread(found.id, (current) => {
@@ -989,6 +1368,7 @@ export default Plugin.define({
         };
       });
       if (!updated) return;
+      stepStartedAtByThread.set(updated.id, updated.updatedAt);
       await emitChange(updated.projectID, "thread_activity", updated.id);
     });
     disposables.push(() => toolBeforeReg.dispose());
@@ -1005,6 +1385,7 @@ export default Plugin.define({
 
       const found = await store.findThreadBySession(event.sessionID);
       if (!found) return;
+      if (!isSameDir(ctx.location.directory, found.worktreeDirectory ?? found.directory)) return;
       const updated = await store.mutateThread(found.id, (current) => {
         if (current.prUrl === prUrl && current.prNumber === prNumber) {
           return undefined;
@@ -1141,21 +1522,10 @@ export default Plugin.define({
       sendToThread: async (rawInput, context) => {
         const threadID = readString(rawInput, "threadID") ?? "";
         const message = readString(rawInput, "message") ?? "";
-        const now = Date.now();
-        const updated = await store.mutateThread(threadID, (current) => ({
-          ...current,
-          status: "working",
-          subtitle: "Recibiendo mensaje",
-          waitingReason: undefined,
-          updatedAt: now,
-        }));
+        const updated = await deliverMessageToThread(threadID, message, "Recibiendo mensaje");
         if (!updated) {
           return context.error("not_found", "Thread not found", { threadID });
         }
-        markTurnStarted(updated.id, now);
-        await ctx.session.prompt({ sessionID: updated.sessionID, text: message });
-        await syncCoordinatorContext(updated.projectID);
-        await emitChange(updated.projectID, "thread_messaged", updated.id);
         return { thread: { ...updated } };
       },
       stopThread: async (rawInput, context) => {
@@ -1164,7 +1534,13 @@ export default Plugin.define({
         if (!thread) {
           return context.error("not_found", "Thread not found", { threadID });
         }
-        const res = await ctx.session.interrupt({ sessionID: thread.sessionID, resume: false });
+        let interrupted = false;
+        try {
+          const res = await ctx.session.interrupt({ sessionID: thread.sessionID, resume: false });
+          interrupted = res.interrupted;
+        } catch {
+          // Session may no longer exist; still mark thread idle cleanly.
+        }
         const updated = await store.mutateThread(threadID, (current) => ({
           ...current,
           status: "idle",
@@ -1175,7 +1551,7 @@ export default Plugin.define({
           await syncCoordinatorContext(updated.projectID);
           await emitChange(updated.projectID, "thread_stopped", updated.id);
         }
-        return { interrupted: res.interrupted };
+        return { interrupted };
       },
       setThreadStatus: async (rawInput, context) => {
         const threadID = readString(rawInput, "threadID") ?? "";
@@ -1194,9 +1570,66 @@ export default Plugin.define({
         if (!updated) {
           return context.error("not_found", "Thread not found", { threadID });
         }
+        if (updated.status === "working") {
+          stepStartedAtByThread.set(updated.id, updated.updatedAt);
+        }
         await syncCoordinatorContext(updated.projectID);
         await emitChange(updated.projectID, "thread_status_changed", updated.id);
         return { thread: { ...updated } };
+      },
+      setThreadModel: async (rawInput, context) => {
+        const threadID = readString(rawInput, "threadID") ?? "";
+        const rawModel = readString(rawInput, "model") ?? "";
+        const thread = await store.getThread(threadID);
+        if (!thread) {
+          return context.error("not_found", "Thread not found", { threadID });
+        }
+
+        const trimmed = rawModel.trim();
+        if (!trimmed) {
+          const cleared = await store.mutateThread(thread.id, (current) => ({
+            ...current,
+            model: undefined,
+            updatedAt: Date.now(),
+          }));
+          if (!cleared) {
+            return context.error("not_found", "Thread not found", { threadID });
+          }
+          await syncCoordinatorContext(cleared.projectID);
+          await emitChange(cleared.projectID, "thread_model_changed", cleared.id);
+          return { thread: { ...cleared }, model: null };
+        }
+
+        const parsed = parseModelRef(trimmed);
+        if (!parsed) {
+          return context.error(
+            "invalid_input",
+            "Invalid model reference; expected providerID/modelID or providerID/modelID#variant",
+            { reason: "invalid_model_ref" },
+          );
+        }
+
+        const canonicalModel = formatModelRef(parsed) ?? trimmed;
+        try {
+          await ctx.session.switchModel({
+            sessionID: thread.sessionID,
+            model: parsed,
+          });
+        } catch {
+          // Session may not exist yet or may have been deleted; persist selection on the thread anyway.
+        }
+
+        const updated = await store.mutateThread(thread.id, (current) => ({
+          ...current,
+          model: canonicalModel,
+          updatedAt: Date.now(),
+        }));
+        if (!updated) {
+          return context.error("not_found", "Thread not found", { threadID });
+        }
+        await syncCoordinatorContext(updated.projectID);
+        await emitChange(updated.projectID, "thread_model_changed", updated.id);
+        return { thread: { ...updated }, model: canonicalModel };
       },
       writeMemory: async (rawInput, context) => {
         const projectID = readString(rawInput, "projectID") ?? "";
@@ -1243,87 +1676,34 @@ export default Plugin.define({
         const rawLimit = readNumber(rawInput, "limit") ?? 20;
         const limit = Math.max(1, Math.min(100, Math.floor(rawLimit)));
 
-        const [contextMessages, permissionList, formList, sessionInfo] = await Promise.all([
+        let sessionInfo: Awaited<ReturnType<Plugin.Context["session"]["get"]>> | undefined;
+        let sessionMissing = false;
+        try {
+          sessionInfo = await ctx.session.get({ sessionID: thread.sessionID });
+        } catch {
+          sessionMissing = true;
+        }
+
+        if (sessionMissing) {
+          return {
+            thread: { ...thread },
+            messages: [],
+            todos: [],
+            activeStep: null,
+            pendingPermissions: [],
+            pendingForms: [],
+            model: thread.model ?? null,
+            sessionMissing: true,
+          };
+        }
+
+        const [contextMessages, permissionList, formList] = await Promise.all([
           ctx.session.context({ sessionID: thread.sessionID }).catch(() => []),
           ctx.permission.list({ sessionID: thread.sessionID }).catch(() => []),
           ctx.session.form.list({ sessionID: thread.sessionID }).catch(() => []),
-          ctx.session.get({ sessionID: thread.sessionID }).catch(() => undefined),
         ]);
 
-        const timeline: ThreadTimelineMessage[] = [];
-        let latestContextModel: string | undefined;
-
-        for (const msg of contextMessages) {
-          switch (msg.type) {
-            case "user": {
-              const text = msg.text.trim();
-              if (text) {
-                timeline.push({
-                  id: msg.id,
-                  role: "user",
-                  text,
-                  createdAt: msg.time.created,
-                });
-              }
-              break;
-            }
-            case "assistant": {
-              latestContextModel = formatModelRef(msg.model) ?? latestContextModel;
-              const textParts: string[] = [];
-              const toolNames: string[] = [];
-              for (const part of msg.content) {
-                if (part.type === "text" && part.text.trim()) {
-                  textParts.push(part.text.trim());
-                } else if (part.type === "tool") {
-                  toolNames.push(part.name);
-                }
-              }
-              const text =
-                textParts.length > 0
-                  ? textParts.join("\n\n")
-                  : toolNames.length > 0
-                    ? `Herramientas: ${toolNames.join(", ")}`
-                    : "";
-              if (text) {
-                timeline.push({
-                  id: msg.id,
-                  role: "assistant",
-                  text,
-                  createdAt: msg.time.created,
-                });
-              }
-              break;
-            }
-            case "synthetic":
-            case "system": {
-              const text = (msg.description ?? msg.text).trim();
-              if (text) {
-                timeline.push({
-                  id: msg.id,
-                  role: "system",
-                  text,
-                  createdAt: msg.time.created,
-                });
-              }
-              break;
-            }
-            case "shell": {
-              timeline.push({
-                id: msg.id,
-                role: "system",
-                text: `$ ${msg.command}`,
-                createdAt: msg.time.created,
-              });
-              break;
-            }
-            case "model-switched": {
-              latestContextModel = formatModelRef(msg.model) ?? latestContextModel;
-              break;
-            }
-            default:
-              break;
-          }
-        }
+        const extracted = extractTimelineAndTodos(contextMessages);
 
         const pendingPermissions: PendingPermissionInfo[] = permissionList.map((req) => ({
           requestID: req.id,
@@ -1337,15 +1717,23 @@ export default Plugin.define({
           title: form.title,
         }));
 
+        const activeStep = buildActiveStep(
+          thread,
+          stepStartedAtByThread.get(thread.id) ?? turnStartedAtByThread.get(thread.id),
+        );
+
         const model =
-          formatModelRef(sessionInfo?.model) ?? latestContextModel ?? thread.model ?? null;
+          formatModelRef(sessionInfo?.model) ?? extracted.latestModel ?? thread.model ?? null;
 
         return {
           thread: { ...thread },
-          messages: timeline.slice(-limit).map((item) => ({ ...item })),
+          messages: extracted.messages.slice(-limit).map((item) => ({ ...item })),
+          todos: extracted.todos.map((item) => ({ ...item })),
+          activeStep: activeStep ? { ...activeStep } : null,
           pendingPermissions: pendingPermissions.map((item) => ({ ...item })),
           pendingForms: pendingForms.map((item) => ({ ...item })),
           model,
+          sessionMissing: false,
         };
       },
       replyPermission: async (rawInput, context) => {
@@ -1565,6 +1953,7 @@ export default Plugin.define({
       if (!sessionID) return;
       const found = await store.findThreadBySession(sessionID);
       if (!found) return;
+      if (!isSameDir(ctx.location.directory, found.worktreeDirectory ?? found.directory)) return;
 
       if (event.type === "session.execution.started") {
         const now = Date.now();
@@ -1713,6 +2102,7 @@ export default Plugin.define({
         const projects = await store.listProjects();
         for (const project of projects) {
           if (controller.signal.aborted) return;
+          if (!isSameDir(ctx.location.directory, project.directory)) continue;
           try {
             await cleanupThreads({
               projectID: project.id,
@@ -1742,5 +2132,11 @@ export default Plugin.define({
         await dispose();
       }
     };
+}
+
+export default Plugin.define({
+  id: "opencode-projects",
+  setup(ctx) {
+    return setupProjectsPlugin(ctx);
   },
 });

@@ -18,6 +18,12 @@ interface StoreFile {
 }
 
 const DEFAULT_STATE_PATH = path.join(os.homedir(), ".config", "opencode", "opencode-projects-state.json");
+const writeChainsByPath = new Map<string, Promise<void>>();
+
+function normalizeStoreKey(filePath: string): string {
+  const resolved = path.resolve(filePath);
+  return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
 
 function emptyState(): StoreFile {
   return { version: 1, projects: {}, threads: {} };
@@ -31,12 +37,57 @@ function isEnoentError(error: unknown): boolean {
   return typeof error === "object" && error !== null && Reflect.get(error, "code") === "ENOENT";
 }
 
+function isRetryableFsLockError(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) return false;
+  const code = Reflect.get(error, "code");
+  return code === "EPERM" || code === "EACCES" || code === "EBUSY";
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function readFileWithRetry(filePath: string): Promise<string> {
+  let attempt = 0;
+  while (true) {
+    try {
+      return await fs.readFile(filePath, "utf8");
+    } catch (error) {
+      if (isRetryableFsLockError(error) && attempt < 6) {
+        attempt += 1;
+        await delay(attempt * 15);
+        continue;
+      }
+      throw error;
+    }
+  }
+}
+
+async function renameWithRetry(src: string, dest: string): Promise<void> {
+  let attempt = 0;
+  while (true) {
+    try {
+      await fs.rename(src, dest);
+      return;
+    } catch (error) {
+      if (isRetryableFsLockError(error) && attempt < 6) {
+        attempt += 1;
+        await delay(attempt * 15);
+        continue;
+      }
+      await fs.rm(src, { force: true }).catch(() => undefined);
+      throw error;
+    }
+  }
+}
+
 export class ProjectStore {
   readonly #filePath: string;
-  #writeChain: Promise<void> = Promise.resolve();
+  readonly #chainKey: string;
 
   constructor(filePath: string = DEFAULT_STATE_PATH) {
     this.#filePath = filePath;
+    this.#chainKey = normalizeStoreKey(filePath);
   }
 
   get filePath(): string {
@@ -46,7 +97,7 @@ export class ProjectStore {
   async #readState(): Promise<StoreFile> {
     let raw: string;
     try {
-      raw = await fs.readFile(this.#filePath, "utf8");
+      raw = await readFileWithRetry(this.#filePath);
     } catch (error) {
       if (isEnoentError(error)) {
         return emptyState();
@@ -81,16 +132,23 @@ export class ProjectStore {
         await fs.mkdir(path.dirname(this.#filePath), { recursive: true });
         const tmp = `${this.#filePath}.${crypto.randomBytes(4).toString("hex")}.tmp`;
         await fs.writeFile(tmp, JSON.stringify(state, null, 2), "utf8");
-        await fs.rename(tmp, this.#filePath);
+        await renameWithRetry(tmp, this.#filePath);
       }
       return result;
     };
 
-    const next = this.#writeChain.then(run, run);
-    this.#writeChain = next.then(
+    const prev = writeChainsByPath.get(this.#chainKey) ?? Promise.resolve();
+    const next = prev.then(run, run);
+    const tail = next.then(
       () => undefined,
       () => undefined,
     );
+    writeChainsByPath.set(this.#chainKey, tail);
+    void tail.finally(() => {
+      if (writeChainsByPath.get(this.#chainKey) === tail) {
+        writeChainsByPath.delete(this.#chainKey);
+      }
+    });
     return next;
   }
 

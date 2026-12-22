@@ -130,6 +130,7 @@ export const ProjectsRpc = Rpc.define({
           prompt: { type: "string" },
           isolate: { type: "boolean" },
           branch: { type: "string" },
+          model: { type: "string" },
         },
         required: ["projectID", "title", "prompt"],
         additionalProperties: false,

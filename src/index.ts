@@ -78,6 +78,26 @@ function summarizeToolActivity(tool: string, input: unknown): string | undefined
   return undefined;
 }
 
+function parseModelRef(
+  value: string | undefined,
+): { providerID: string; id: string; variant?: string } | undefined {
+  if (!value?.trim()) return undefined;
+  const trimmed = value.trim();
+  const slash = trimmed.indexOf("/");
+  if (slash <= 0 || slash === trimmed.length - 1) return undefined;
+  const providerID = trimmed.slice(0, slash);
+  const rest = trimmed.slice(slash + 1);
+  const hash = rest.indexOf("#");
+  if (hash > 0 && hash < rest.length - 1) {
+    return {
+      providerID,
+      id: rest.slice(0, hash),
+      variant: rest.slice(hash + 1),
+    };
+  }
+  return { providerID, id: rest };
+}
+
 function parseThreadStatus(value: unknown): ThreadStatus | undefined {
   switch (value) {
     case "waiting_on_you":
@@ -223,6 +243,7 @@ export default Plugin.define({
       prompt: string;
       isolate?: boolean;
       branch?: string;
+      model?: string;
     }): Promise<ThreadRecord | undefined> => {
       const project = await store.getProject(input.projectID);
       if (!project) return undefined;
@@ -248,9 +269,11 @@ export default Plugin.define({
         }
       }
 
+      const parsedModel = parseModelRef(input.model);
       const workerSession = await ctx.session.create({
         title: input.title.trim(),
         agent: WORKER_AGENT_ID,
+        model: parsedModel,
         location: { directory: targetDirectory },
         metadata: {
           source: "opencode-projects",
@@ -318,6 +341,10 @@ export default Plugin.define({
               description: "Create an isolated git worktree and branch for this thread",
             },
             branch: { type: "string", description: "Optional git branch name when isolate=true" },
+            model: {
+              type: "string",
+              description: "Optional model reference as providerID/modelID or providerID/modelID#variant",
+            },
           },
           required: ["title", "prompt"],
           additionalProperties: false,
@@ -340,6 +367,7 @@ export default Plugin.define({
             prompt,
             isolate: readBool(rawInput, "isolate"),
             branch: readString(rawInput, "branch"),
+            model: readString(rawInput, "model"),
           });
           if (!thread) {
             return { content: "Failed to spawn thread." };
@@ -710,6 +738,7 @@ export default Plugin.define({
           prompt,
           isolate: readBool(rawInput, "isolate"),
           branch: readString(rawInput, "branch"),
+          model: readString(rawInput, "model"),
         });
         if (!thread) {
           return context.error("not_found", "Project not found", { projectID });

@@ -99,6 +99,27 @@ function formatRelativeTime(timestamp: number): string {
   return `${Math.floor(diffHours / 24)}d`;
 }
 
+function unwrapRpc(json: unknown): object | undefined {
+  if (typeof json !== "object" || json === null) return undefined;
+  const output = Reflect.get(json, "output");
+  if (typeof output === "object" && output !== null) {
+    return output;
+  }
+  return json;
+}
+
+function isProjectSnapshot(value: unknown): value is ProjectSnapshot {
+  if (typeof value !== "object" || value === null) return false;
+  const project = Reflect.get(value, "project");
+  const threads = Reflect.get(value, "threads");
+  return (
+    typeof project === "object" &&
+    project !== null &&
+    typeof Reflect.get(project, "coordinatorSessionID") === "string" &&
+    Array.isArray(threads)
+  );
+}
+
 export default plugin.defineWindow((ctx) => {
   const Server = ctx.GetService("Server");
   const Sessions = ctx.GetService("Sessions");
@@ -134,18 +155,22 @@ export default plugin.defineWindow((ctx) => {
   function refreshAll(): void {
     if (!Server.IsLive()) return;
     task.spawn(async () => {
-      const listRes = await Server.RpcAsync<{ projects: ProjectSummary[] }>("projects", "listProjects", {});
-      if (listRes.ok && listRes.json?.projects) {
-        projects = listRes.json.projects;
+      const listRes = await Server.RpcAsync<unknown>("projects", "listProjects", {});
+      const listData = unwrapRpc(listRes.json);
+      const rawProjects = listData ? Reflect.get(listData, "projects") : undefined;
+      if (listRes.ok && Array.isArray(rawProjects)) {
+        projects = rawProjects;
       }
 
       const routed = Sessions.Routed();
       if (routed) {
-        const snapRes = await Server.RpcAsync<{ snapshot: ProjectSnapshot | null }>("projects", "getProject", {
+        const snapRes = await Server.RpcAsync<unknown>("projects", "getProject", {
           sessionID: routed.id,
         });
-        if (snapRes.ok && snapRes.json?.snapshot) {
-          const snap = snapRes.json.snapshot;
+        const snapData = unwrapRpc(snapRes.json);
+        const rawSnap = snapData ? Reflect.get(snapData, "snapshot") : undefined;
+        if (snapRes.ok && isProjectSnapshot(rawSnap)) {
+          const snap = rawSnap;
           snapshotsBySession.set(snap.project.coordinatorSessionID, snap);
           for (const thread of snap.threads) {
             snapshotsBySession.set(thread.sessionID, snap);
@@ -255,16 +280,18 @@ export default plugin.defineWindow((ctx) => {
                   creatingProject = true;
                   changed.Fire();
                   task.spawn(async () => {
-                    const res = await Server.RpcAsync<{ snapshot: ProjectSnapshot }>("projects", "createProject", {
+                    const res = await Server.RpcAsync<unknown>("projects", "createProject", {
                       name,
                       goal: goalEditor.Text().trim() || undefined,
                       directory: directoryEditor.Text().trim() || undefined,
                       instructions: instructionsEditor.Text().trim() || undefined,
                       pinned: true,
                     });
+                    const data = unwrapRpc(res.json);
+                    const rawSnap = data ? Reflect.get(data, "snapshot") : undefined;
                     creatingProject = false;
-                    if (res.ok && res.json?.snapshot) {
-                      const snap = res.json.snapshot;
+                    if (res.ok && isProjectSnapshot(rawSnap)) {
+                      const snap = rawSnap;
                       snapshotsBySession.set(snap.project.coordinatorSessionID, snap);
                       applySessionOwnership(snap);
                       Dialog.Close();
@@ -334,11 +361,12 @@ export default plugin.defineWindow((ctx) => {
     at: "session.header",
     order: 10,
     render: (view, props) => {
+      const version = changed.Version();
       if (!props.sessionId) return null;
       const snap = snapshotsBySession.get(props.sessionId);
       if (!snap) return null;
       const isWorker = props.sessionId !== snap.project.coordinatorSessionID;
-      return view.Memo("project-header", `${props.sessionId}:${changed.Version()}`, () =>
+      return view.Memo("project-header", `${props.sessionId}:${version}`, () =>
         ui.row({ w: "full", px: 12, py: 4, align: "center", justify: "between", fill: "surface-1" }, [
           ui.row({ align: "center", gap: 8 }, [
             ui.badge({ text: isWorker ? "Hilo" : "Proyecto", variant: "accent" }),
@@ -379,25 +407,42 @@ export default plugin.defineWindow((ctx) => {
     description: "Hilos paralelos, contexto y artefactos del proyecto",
     first: true,
     width: 360,
-    enabled: (sessionId) => snapshotsBySession.has(sessionId),
+    enabled: true,
     tabTitle: (sessionId) => {
+      void changed.Version();
       const snap = snapshotsBySession.get(sessionId);
       if (!snap) return "Hilos";
       const waiting = snap.threads.filter((t) => t.status === "waiting_on_you").length;
-      return waiting > 0 ? `Hilos (${waiting})` : "Hilos";
+      const working = snap.threads.filter((t) => t.status === "working").length;
+      if (waiting > 0) return `Hilos (${waiting})`;
+      if (working > 0) return `Hilos · ${working}`;
+      return "Hilos";
     },
     render: (view, props) => {
+      const version = changed.Version();
       const snap = snapshotsBySession.get(props.sessionId);
       const filterText = filterEditor.Text();
       return view.Memo(
         "overview-panel",
-        `${props.sessionId}:${activeTab}:${filterEditor.Version()}:${changed.Version()}`,
+        `${props.sessionId}:${activeTab}:${filterEditor.Version()}:${version}:${projects.length}`,
         () => {
           if (!snap) {
-            return ui.col({ w: "full", pad: 16, gap: 8 }, [
-              ui.text("Esta sesión no pertenece a un proyecto.", { size: 12, color: "text-weak" }),
+            return ui.col({ w: "full", pad: 16, gap: 10 }, [
+              ui.text("Proyectos", { size: 13, weight: "semibold" }),
+              ui.text("Esta sesión no pertenece a un proyecto. Abre uno o crea uno nuevo:", {
+                size: 12,
+                color: "text-weak",
+              }),
+              ...projects.map((project) =>
+                ui.button({
+                  key: project.id,
+                  text: `${project.name} (${project.workingCount} activos · ${project.waitingCount} esperando)`,
+                  variant: "ghost",
+                  onPress: view.Handler(() => openProject(project)),
+                }),
+              ),
               ui.button({
-                text: "Crear proyecto",
+                text: "+ Nuevo proyecto",
                 onPress: view.Handler(() => Dialog.Open("new-project")),
               }),
             ]);

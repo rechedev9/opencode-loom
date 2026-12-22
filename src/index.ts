@@ -1,4 +1,9 @@
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
 import { Plugin } from "@opencode/plugin";
 import {
   buildCoordinatorContextBlock,
@@ -12,8 +17,25 @@ import { ProjectsRpc } from "./rpc.ts";
 import { ProjectStore } from "./store.ts";
 import type { ArtifactRecord, ProjectRecord, ThreadRecord, ThreadStatus } from "./types.ts";
 
+const execFileAsync = promisify(execFile);
 const PROJECT_CONTEXT_KEY = "opencode-projects.state";
 const PR_URL_PATTERN = /https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/(\d+)/;
+
+async function createGitWorktree(
+  repoDir: string,
+  worktreeName: string,
+  branch: string,
+): Promise<string> {
+  const root = path.join(os.homedir(), ".local", "share", "opencode", "projects-worktrees", path.basename(repoDir));
+  await fs.mkdir(root, { recursive: true });
+  const targetDir = path.join(root, worktreeName);
+  await execFileAsync("git", ["worktree", "add", "-b", branch, targetDir], { cwd: repoDir });
+  return targetDir;
+}
+
+async function removeGitWorktree(repoDir: string, worktreeDir: string): Promise<void> {
+  await execFileAsync("git", ["worktree", "remove", worktreeDir], { cwd: repoDir });
+}
 
 function makeId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(6).toString("hex")}`;
@@ -256,15 +278,11 @@ export default Plugin.define({
         const worktreeName = `${slugify(input.title)}-${crypto.randomBytes(2).toString("hex")}`;
         const requestedBranch = branch ?? `thread/${worktreeName}`;
         try {
-          const wt = await ctx.worktree.create({
-            projectID: ctx.location.project.id,
-            name: worktreeName,
-            branch: requestedBranch,
-          });
-          worktreeDirectory = wt.directory;
+          worktreeDirectory = await createGitWorktree(project.directory, worktreeName, requestedBranch);
           branch = requestedBranch;
-          targetDirectory = wt.directory;
+          targetDirectory = worktreeDirectory;
         } catch {
+          branch = undefined;
           // Fall back to project directory if repository does not support worktrees.
         }
       }
@@ -550,11 +568,7 @@ export default Plugin.define({
 
           if (readBool(rawInput, "cleanupWorktree") && thread.worktreeDirectory) {
             try {
-              await ctx.worktree.remove({
-                projectID: ctx.location.project.id,
-                directory: thread.worktreeDirectory,
-                force: false,
-              });
+              await removeGitWorktree(thread.directory, thread.worktreeDirectory);
             } catch {
               // Keep worktree if it still has uncommitted work.
             }

@@ -1,0 +1,380 @@
+export type ThreadStatus =
+  | "waiting_on_you"
+  | "ready_for_review"
+  | "working"
+  | "landing"
+  | "idle"
+  | "resolved";
+
+export type ModelTier = "fast" | "standard" | "heavy";
+
+export interface ModelTiersConfig {
+  fast?: string;
+  standard?: string;
+  heavy?: string;
+}
+
+export interface ModelSelection {
+  providerID?: string;
+  modelID?: string;
+  id?: string;
+  variant?: string;
+}
+
+export interface PendingPermission {
+  requestID: string;
+  title: string;
+  detail: string;
+}
+
+export interface TimelineMessage {
+  id: string;
+  role: "user" | "assistant";
+  text: string;
+  tools: string[];
+  createdAt?: number;
+}
+
+export type TodoStatus = "pending" | "in_progress" | "completed" | "cancelled";
+
+export interface TimelineTodo {
+  id: string;
+  content: string;
+  status: TodoStatus;
+}
+
+export interface ActiveStepInfo {
+  label: string;
+  tool?: string;
+  startedAt?: number;
+}
+
+export interface ThreadTimelineState {
+  loading: boolean;
+  loaded: boolean;
+  error: string | null;
+  sessionMissing: boolean;
+  messages: TimelineMessage[];
+  todos: TimelineTodo[];
+  activeStep: ActiveStepInfo | null;
+  pendingPermissions: PendingPermission[];
+  model: string;
+  updatedAt: number;
+}
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  goal: string;
+  directory: string;
+  coordinatorSessionID: string;
+  pinned: boolean;
+  paused: boolean;
+  waitingCount: number;
+  workingCount: number;
+  reviewCount: number;
+  totalThreads: number;
+  updatedAt: number;
+}
+
+export interface ThreadRecord {
+  id: string;
+  projectID: string;
+  sessionID: string;
+  title: string;
+  goal: string;
+  status: ThreadStatus;
+  subtitle: string;
+  waitingReason?: string;
+  directory: string;
+  worktreeDirectory?: string;
+  branch?: string;
+  prUrl?: string;
+  prNumber?: number;
+  model?: string | ModelSelection;
+  tier?: ModelTier;
+  launchedByMessageID?: string;
+  pendingPermission?: unknown;
+  pendingPermissions?: unknown[];
+  createdAt: number;
+  updatedAt: number;
+  lastReportedSummary?: string;
+}
+
+export interface MemoryEntry {
+  key: string;
+  content: string;
+  updatedAt: number;
+}
+
+export interface ArtifactRecord {
+  id: string;
+  title: string;
+  path: string;
+  summary: string;
+  createdAt: number;
+}
+
+export interface ContextItem {
+  id: string;
+  kind: "repo" | "folder" | "file" | "url";
+  label: string;
+  target: string;
+}
+
+export interface ProjectRecord {
+  id: string;
+  name: string;
+  goal: string;
+  directory: string;
+  coordinatorSessionID: string;
+  instructions: string;
+  pinned: boolean;
+  paused: boolean;
+  coordinatorModel?: string | ModelSelection;
+  threadModel?: string | ModelSelection;
+  modelTiers?: ModelTiersConfig;
+  allowCrossProjectMessaging?: boolean;
+  contextItems: ContextItem[];
+  memory: MemoryEntry[];
+  artifacts: ArtifactRecord[];
+}
+
+export interface ProjectSnapshot {
+  project: ProjectRecord;
+  threads: ThreadRecord[];
+}
+
+export type AutomationTriggerKind = "every" | "cron" | "at" | "event";
+
+export interface AutomationItem {
+  id: string;
+  name: string;
+  status: string;
+  triggerLabel: string;
+  prompt: string;
+  nextDueAt?: string;
+  lastRunAt?: string;
+  lastOutcome?: string;
+  runCount?: number;
+}
+
+export interface AutomationsState {
+  loading: boolean;
+  loaded: boolean;
+  disabled: boolean;
+  disabledReason: string | null;
+  error: string | null;
+  items: AutomationItem[];
+}
+
+export interface ThreadUsageEntry {
+  threadID: string;
+  title: string;
+  model?: string;
+  inputTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  cost: number;
+}
+
+export interface ProjectUsageSummary {
+  inputTokens: number;
+  outputTokens: number;
+  reasoningTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  totalTokens: number;
+  totalCost: number;
+  coordinatorTokens: number;
+  coordinatorCost: number;
+  threads: ThreadUsageEntry[];
+}
+
+export interface ProjectUsageState {
+  loading: boolean;
+  loaded: boolean;
+  error: string | null;
+  usage: ProjectUsageSummary | null;
+}
+
+export type PanelTab = "threads" | "context" | "automations";
+export type ThreadViewTab = "chat" | "changes";
+export type ContextItemAddKind = "file" | "folder" | "url";
+
+export interface GroupSpec {
+  status: ThreadStatus;
+  label: string;
+  defaultOpen: boolean;
+}
+
+export interface DiffCacheEntry {
+  sessionId: string;
+  doc: DiffDocument;
+  conn: Connection;
+}
+
+export interface ProjectsServices {
+  Server: ServerService;
+  Sessions: SessionsService;
+  Tabs: TabsService;
+  Layout: LayoutService;
+  Dialog: DialogService;
+  Toast: ToastService;
+  Menu: MenuService;
+  Links: LinksService;
+  Models: ModelsService;
+  App: AppService;
+  Notifications: NotificationsService;
+  Diff: DiffService;
+  Workspace: WorkspaceService;
+  System: SystemService;
+}
+
+export interface ProjectsEditors {
+  filterEditor: Editor;
+  replyEditor: Editor;
+  nameEditor: Editor;
+  goalEditor: Editor;
+  directoryEditor: Editor;
+  instructionsEditor: Editor;
+  settingsNameEditor: Editor;
+  settingsGoalEditor: Editor;
+  settingsInstructionsEditor: Editor;
+  settingsCoordinatorModelEditor: Editor;
+  settingsThreadModelEditor: Editor;
+  settingsTierFastEditor: Editor;
+  settingsTierStandardEditor: Editor;
+  settingsTierHeavyEditor: Editor;
+  memoryKeyEditor: Editor;
+  memoryContentEditor: Editor;
+  newThreadTitleEditor: Editor;
+  newThreadPromptEditor: Editor;
+  contextTargetEditor: Editor;
+  contextLabelEditor: Editor;
+  automationNameEditor: Editor;
+  automationScheduleEditor: Editor;
+  automationPromptEditor: Editor;
+}
+
+export interface ProjectsApp {
+  services: ProjectsServices;
+  editors: ProjectsEditors;
+  changed: ScriptSignal<[]>;
+
+  getProjects(): ProjectSummary[];
+  snapshotsBySession: Map<string, ProjectSnapshot>;
+  snapshotsByProject: Map<string, ProjectSnapshot>;
+  selectedThreadByProject: Map<string, string>;
+  timelinesByThread: Map<string, ThreadTimelineState>;
+  pendingPermissionBusy: Set<string>;
+  openGroups: Record<string, boolean>;
+
+  getActiveTab(): PanelTab;
+  setActiveTab(tab: PanelTab): void;
+  getThreadSubTab(): ThreadViewTab;
+  setThreadSubTab(tab: ThreadViewTab): void;
+  getSelectedThreadId(): string | null;
+  getLastError(): string | null;
+  isLoading(): boolean;
+  getLastLoadedSessionId(): string | null;
+  getTimelineRevision(): number;
+  getModelsCatalogVersion(): number;
+  getLiveElapsedTick(): number;
+  getDiffRevision(): number;
+
+  getCleaningMode(): "idle" | "resolved" | null;
+  isCreatingProject(): boolean;
+  setCreatingProject(value: boolean): void;
+  isSendingReply(): boolean;
+  getSettingModelThreadId(): string | null;
+  getDeletingThreadId(): string | null;
+
+  // New thread dialog state
+  getNewThreadProjectId(): string | null;
+  getNewThreadTier(): ModelTier;
+  setNewThreadTier(tier: ModelTier): void;
+  getNewThreadIsolate(): boolean;
+  setNewThreadIsolate(isolate: boolean): void;
+  isSpawningThread(): boolean;
+
+  // Context & automations state
+  getContextKind(): ContextItemAddKind;
+  setContextKind(kind: ContextItemAddKind): void;
+  getContextProjectId(): string | null;
+  isAddingContextItem(): boolean;
+  getRemovingContextId(): string | null;
+  getAutomationsState(projectID: string): AutomationsState;
+  getAutomationProjectId(): string | null;
+  getAutomationTriggerKind(): "every" | "cron" | "at";
+  setAutomationTriggerKind(kind: "every" | "cron" | "at"): void;
+  isCreatingAutomation(): boolean;
+  getDeletingAutomationId(): string | null;
+
+  // Settings dialog state
+  getSettingsProjectId(): string | null;
+  getSettingsPinned(): boolean;
+  setSettingsPinned(value: boolean): void;
+  getSettingsPaused(): boolean;
+  setSettingsPaused(value: boolean): void;
+  getSettingsCrossProject(): boolean;
+  setSettingsCrossProject(value: boolean): void;
+  isSavingSettings(): boolean;
+  isAddingMemory(): boolean;
+  getMemoryBusyKey(): string | null;
+  getProjectUsageState(projectID: string): ProjectUsageState;
+
+  // Actions
+  notifyChanged(): void;
+  storeSnapshot(snapshot: ProjectSnapshot): void;
+  refreshAll(explicitSessionId?: string): void;
+  openProject(project: ProjectSummary): void;
+  openThreadTab(thread: ThreadRecord): void;
+  selectThread(thread: ThreadRecord): void;
+  openThreadInPanel(thread: ThreadRecord): void;
+  closeSelectedThread(projectId: string): void;
+  getOrCreateThreadDiff(sessionId: string): DiffDocument | null;
+
+  openNewProjectDialog(): void;
+  openNewThreadDialog(projectID: string): void;
+  openAddContextDialog(projectID: string): void;
+  openNewAutomationDialog(projectID: string): void;
+  openProjectSettings(snap: ProjectSnapshot): void;
+  openProjectSettingsBySummary(project: ProjectSummary): void;
+
+  handleCreateManualThread(): void;
+  handleAddContextItem(): void;
+  handleRemoveContextItem(projectID: string, itemId: string, sessionId: string): void;
+  handleOpenContextTarget(target: string, kind: ContextItem["kind"], baseDir: string, sessionId: string): void;
+  loadAutomations(projectID: string, force?: boolean): void;
+  handleCreateAutomation(): void;
+  handleDeleteAutomation(projectID: string, automationId: string): void;
+  loadProjectUsage(projectID: string, force?: boolean): void;
+
+  handleToggleProjectPin(project: ProjectSummary): void;
+  handleToggleProjectPause(project: ProjectSummary): void;
+  handleDeleteProject(project: ProjectSummary): void;
+  handleDeleteThread(thread: ThreadRecord, sessionId: string): void;
+  openThreadModelPicker(
+    thread: ThreadRecord,
+    currentModelRef: string,
+    projectDefaultModel: string,
+    anchorKey: string,
+    sessionId: string,
+  ): void;
+  handleReplyPermission(
+    threadID: string,
+    requestID: string,
+    decision: "once" | "reject",
+    sessionId?: string,
+  ): void;
+  handleCleanupIdle(projectID: string, sessionId?: string): void;
+  handleDeleteResolved(projectID: string, resolvedCount: number, sessionId?: string): void;
+  submitThreadReply(thread: ThreadRecord, sessionId: string): void;
+  handleSaveProjectSettings(snap: ProjectSnapshot): void;
+  handleWriteMemory(projectID: string): void;
+  handleDeleteMemory(projectID: string, key: string): void;
+}

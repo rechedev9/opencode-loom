@@ -1,0 +1,256 @@
+import ui from "@opencode/ui";
+import { LABEL_MUTED, TEXT_FAINT } from "./helpers";
+import type { ProjectsApp } from "./types";
+
+export function registerSidebarSlot(ctx: WindowContext, app: ProjectsApp): void {
+  const { Sessions, Menu } = app.services;
+
+  ctx.AddSlot({
+    id: "projects-sidebar",
+    at: "sidebar.section",
+    order: 5,
+    render: (view) => {
+      const projects = app.getProjects();
+      const routedId = Sessions.Routed()?.id;
+      const activeProjectId = routedId
+        ? app.snapshotsBySession.get(routedId)?.project.id
+        : undefined;
+
+      return view.Memo(
+        "sidebar-projects",
+        `${app.changed.Version()}:${projects.length}:${activeProjectId ?? ""}`,
+        () =>
+          ui.col({ w: "full", px: 8, py: 6, gap: 3 }, [
+            ui.row({ w: "full", align: "center", justify: "between", px: 4, pb: 2 }, [
+              ui.text("Proyectos", LABEL_MUTED),
+              ui.iconButton({
+                icon: "plus",
+                size: "small",
+                variant: "ghost",
+                label: "Nuevo proyecto",
+                help: "Nuevo proyecto",
+                onPress: view.Handler(() => app.openNewProjectDialog()),
+              }),
+            ]),
+            ...(projects.length === 0
+              ? [ui.box({ px: 6, py: 4 }, [ui.text("Sin proyectos", TEXT_FAINT)])]
+              : projects.map((project) => {
+                  const isActive = project.id === activeProjectId;
+                  const menuAnchorKey = `sidebar-project-menu-${project.id}`;
+                  return ui.row(
+                    {
+                      key: project.id,
+                      w: "full",
+                      pl: 2,
+                      pr: 2,
+                      py: 1,
+                      radius: 6,
+                      align: "center",
+                      justify: "between",
+                      gap: 2,
+                      selected: isActive,
+                      hover: "surface-hover",
+                      hoverGroup: true,
+                    },
+                    [
+                      ui.row(
+                        {
+                          align: "center",
+                          justify: "between",
+                          gap: 6,
+                          grow: 1,
+                          shrink: true,
+                          minW: 0,
+                          px: 4,
+                          py: 4,
+                          radius: 5,
+                          press: "surface-press",
+                          cursor: "pointer",
+                          help: project.directory || project.name,
+                          onPress: view.Handler(() => app.openProject(project)),
+                        },
+                        [
+                          ui.row({ align: "center", gap: 7, grow: 1, shrink: true, minW: 0 }, [
+                            ui.icon("folder", {
+                              size: 13,
+                              color: isActive ? "icon-strong" : "icon-weak",
+                            }),
+                            ui.text(project.name, {
+                              size: 12,
+                              weight: isActive ? "semibold" : "regular",
+                              color: isActive ? "text-strong" : "text-chrome",
+                              noWrap: true,
+                              truncate: true,
+                              grow: 1,
+                              shrink: true,
+                              minW: 0,
+                            }),
+                          ]),
+                          ui.row({ align: "center", gap: 4, shrink: false }, [
+                            ...(project.waitingCount > 0
+                              ? [
+                                  ui.badge({
+                                    text: String(project.waitingCount),
+                                    variant: "warning",
+                                  }),
+                                ]
+                              : []),
+                            ...(project.workingCount > 0
+                              ? [
+                                  ui.loader({ size: 10 }),
+                                  ui.text(String(project.workingCount), {
+                                    size: 11,
+                                    color: "text-weaker",
+                                    tabular: true,
+                                  }),
+                                ]
+                              : []),
+                            ...(project.waitingCount === 0 &&
+                            project.workingCount === 0 &&
+                            project.paused
+                              ? [ui.badge({ text: "Pausa", variant: "subtle" })]
+                              : []),
+                          ]),
+                        ],
+                      ),
+                      ui.iconButton({
+                        key: menuAnchorKey,
+                        icon: "outline-dots",
+                        size: "small",
+                        variant: "ghost",
+                        label: `Acciones de ${project.name}`,
+                        help: "Acciones del proyecto",
+                        menuTrigger: true,
+                        shrink: false,
+                        onPress: view.Handler(async () => {
+                          const picked = await Menu.OpenAsync({
+                            anchorKey: menuAnchorKey,
+                            side: "right",
+                            align: "start",
+                            label: project.name,
+                            items: [
+                              {
+                                id: "open",
+                                title: "Abrir",
+                                icon: "folder",
+                              },
+                              {
+                                id: "settings",
+                                title: "Ajustes",
+                                icon: "settings-gear",
+                              },
+                              { kind: "separator" },
+                              {
+                                id: "toggle-pin",
+                                title: project.pinned ? "Desfijar" : "Fijar",
+                                icon: "status",
+                              },
+                              {
+                                id: "toggle-pause",
+                                title: project.paused ? "Reanudar" : "Pausar",
+                                icon: project.paused ? "refresh" : "stop",
+                              },
+                              { kind: "separator" },
+                              {
+                                id: "delete",
+                                title: "Eliminar",
+                                icon: "trash",
+                                danger: true,
+                              },
+                            ],
+                          });
+                          if (picked === "open") {
+                            app.openProject(project);
+                          } else if (picked === "settings") {
+                            app.openProjectSettingsBySummary(project);
+                          } else if (picked === "toggle-pin") {
+                            app.handleToggleProjectPin(project);
+                          } else if (picked === "toggle-pause") {
+                            app.handleToggleProjectPause(project);
+                          } else if (picked === "delete") {
+                            app.handleDeleteProject(project);
+                          }
+                        }),
+                      }),
+                    ],
+                  );
+                })),
+          ]),
+      );
+    },
+  });
+}
+
+export function registerProjectHeaderSlot(ctx: WindowContext, app: ProjectsApp): void {
+  const { Layout, Tabs } = app.services;
+
+  ctx.AddSlot({
+    id: "project-header",
+    at: "session.header",
+    order: 10,
+    render: (view, props) => {
+      const version = app.changed.Version();
+      if (!props.sessionId) return null;
+      const snap = app.snapshotsBySession.get(props.sessionId);
+      if (!snap) return null;
+      const isWorker = props.sessionId !== snap.project.coordinatorSessionID;
+
+      return view.Memo(
+        "project-header",
+        `${props.sessionId}:${props.compact ? 1 : 0}:${version}`,
+        () =>
+          ui.row({ align: "center", gap: 4, shrink: false }, [
+            ui.row(
+              {
+                align: "center",
+                gap: 6,
+                px: 6,
+                py: 3,
+                radius: 5,
+                hover: "surface-hover",
+                cursor: "pointer",
+                help: "Abrir panel de hilos del proyecto",
+                onPress: view.Handler(() => Layout.TogglePanel("overview")),
+              },
+              [
+                ui.icon("folder", { size: 13, color: "icon-weak" }),
+                ui.text(snap.project.name, {
+                  size: 12,
+                  weight: "medium",
+                  color: "text-chrome",
+                  noWrap: true,
+                  truncate: true,
+                  maxW: props.compact ? 120 : 200,
+                }),
+                ...(snap.project.paused
+                  ? [ui.badge({ text: "Pausado", variant: "subtle" })]
+                  : []),
+              ],
+            ),
+            ui.iconButton({
+              icon: "settings-gear",
+              size: "small",
+              variant: "ghost",
+              label: "Ajustes",
+              help: "Ajustes del proyecto",
+              onPress: view.Handler(() => app.openProjectSettings(snap)),
+            }),
+            ...(isWorker
+              ? [
+                  ui.button({
+                    text: "← Coordinador",
+                    size: "small",
+                    variant: "ghost-muted",
+                    help: "Volver al chat del coordinador",
+                    onPress: view.Handler(() => {
+                      Tabs.Open({ sessionId: snap.project.coordinatorSessionID, focus: true });
+                      Layout.OpenPanel("overview");
+                    }),
+                  }),
+                ]
+              : []),
+          ]),
+      );
+    },
+  });
+}

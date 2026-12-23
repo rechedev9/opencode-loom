@@ -18,15 +18,20 @@ import { ProjectStore } from "./store.ts";
 import type {
   ActiveStepInfo,
   ArtifactRecord,
+  ContextItem,
   ModelSelection,
+  ModelTier,
   PendingFormInfo,
   PendingPermissionInfo,
+  ProjectAutomationInfo,
+  ProjectModelTiers,
   ProjectRecord,
   ThreadRecord,
   ThreadStatus,
   ThreadTimelineMessage,
   ThreadTodoItem,
   ThreadTodoStatus,
+  TokenCostSummary,
 } from "./types.ts";
 
 const execFileAsync = promisify(execFile);
@@ -66,15 +71,23 @@ export interface ProjectsPluginContext {
     | "update"
     | "context"
   > & {
-    readonly form: Pick<Plugin.Context["session"]["form"], "list" | "get" | "reply">;
+    readonly form: Pick<Plugin.Context["session"]["form"], "list" | "get" | "reply"> &
+      Partial<Pick<Plugin.Context["session"]["form"], "create">>;
     readonly instructions: {
       readonly entry: Pick<Plugin.Context["session"]["instructions"]["entry"], "put">;
     };
   };
   readonly permission: Pick<Plugin.Context["permission"], "list" | "reply">;
   readonly agent: Pick<Plugin.Context["agent"], "transform">;
+  readonly command?: Pick<Plugin.Context["command"], "transform">;
   readonly tool: Pick<Plugin.Context["tool"], "transform" | "hook">;
   readonly rpc: Pick<Plugin.Context["rpc"], "register">;
+  readonly experimental?: {
+    readonly automation?: Pick<
+      Plugin.Context["experimental"]["automation"],
+      "create" | "list" | "delete"
+    >;
+  };
   readonly event: {
     readonly subscribe: (options?: {
       readonly types?: ReadonlyArray<TrackedEventType>;
@@ -262,6 +275,193 @@ export function formatModelRef(
 ): string | undefined {
   if (!ref) return undefined;
   return ref.variant ? `${ref.providerID}/${ref.id}#${ref.variant}` : `${ref.providerID}/${ref.id}`;
+}
+
+function parseModelTier(value: string | undefined): ModelTier | undefined {
+  switch (value?.trim()) {
+    case "fast":
+    case "standard":
+    case "heavy":
+      return value.trim() === "fast"
+        ? "fast"
+        : value.trim() === "standard"
+          ? "standard"
+          : "heavy";
+    default:
+      return undefined;
+  }
+}
+
+function parseContextKind(value: string | undefined): ContextItem["kind"] | undefined {
+  switch (value?.trim()) {
+    case "repo":
+      return "repo";
+    case "folder":
+      return "folder";
+    case "file":
+      return "file";
+    case "url":
+      return "url";
+    default:
+      return undefined;
+  }
+}
+
+function resolveTierModelSelection(
+  project: ProjectRecord,
+  tier: ModelTier | undefined,
+): ModelSelection | undefined {
+  if (!tier || !project.modelTiers) return undefined;
+  return project.modelTiers[tier];
+}
+
+function mergeProjectModelTiers(
+  current: ProjectModelTiers | undefined,
+  raw: unknown,
+): ProjectModelTiers | undefined {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return current;
+  }
+  const resolveTier = (tier: ModelTier): ModelSelection | undefined => {
+    const val = readString(raw, tier);
+    const existing = current?.[tier];
+    if (val === undefined) return existing;
+    if (val.trim() === "") return undefined;
+    return toModelSelection(val) ?? existing;
+  };
+  const fast = resolveTier("fast");
+  const standard = resolveTier("standard");
+  const heavy = resolveTier("heavy");
+  const next: ProjectModelTiers = {
+    ...(fast ? { fast } : {}),
+    ...(standard ? { standard } : {}),
+    ...(heavy ? { heavy } : {}),
+  };
+  return next.fast || next.standard || next.heavy ? next : undefined;
+}
+
+export function summarizeContextUsage(
+  contextMessages: Awaited<ReturnType<Plugin.Context["session"]["context"]>>,
+): TokenCostSummary {
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let costUsd = 0;
+  for (const msg of contextMessages) {
+    if (msg.type !== "assistant") continue;
+    if (msg.tokens) {
+      if (Number.isFinite(msg.tokens.input)) inputTokens += msg.tokens.input;
+      if (Number.isFinite(msg.tokens.output)) outputTokens += msg.tokens.output;
+    }
+    if (typeof msg.cost === "number" && Number.isFinite(msg.cost)) {
+      costUsd += msg.cost;
+    }
+  }
+  return { inputTokens, outputTokens, costUsd };
+}
+
+interface ParsedDecisionOption {
+  readonly value: string;
+  readonly label: string;
+  readonly description?: string;
+}
+
+function parseDecisionOptions(raw: unknown): ParsedDecisionOption[] {
+  if (!Array.isArray(raw)) return [];
+  const options: ParsedDecisionOption[] = [];
+  for (const item of raw) {
+    if (typeof item === "string") {
+      const trimmed = item.trim();
+      if (trimmed) {
+        options.push({ value: trimmed, label: trimmed });
+      }
+      continue;
+    }
+    if (typeof item === "object" && item !== null) {
+      const label = readString(item, "label")?.trim();
+      if (!label) continue;
+      const value = readString(item, "value")?.trim() || label;
+      const description = readString(item, "description")?.trim();
+      options.push(description ? { value, label, description } : { value, label });
+    }
+  }
+  return options;
+}
+
+type HostAutomationInfo = Awaited<
+  ReturnType<Plugin.Context["experimental"]["automation"]["list"]>
+>[number];
+
+function parseAutomationTrigger(schedule: string):
+  | { readonly type: "at"; readonly at: string }
+  | { readonly type: "every"; readonly every: string }
+  | { readonly type: "cron"; readonly cron: string } {
+  const trimmed = schedule.trim();
+  if (/^every\s+/i.test(trimmed)) {
+    return { type: "every", every: trimmed.replace(/^every\s+/i, "").trim() };
+  }
+  if (/^\d+\s*(ms|s|m|h|d|w)$/i.test(trimmed)) {
+    return { type: "every", every: trimmed };
+  }
+  if (/^at\s+/i.test(trimmed)) {
+    return { type: "at", at: trimmed.replace(/^at\s+/i, "").trim() };
+  }
+  if (/^\d{4}-\d{2}-\d{2}(?:[T\s].*)?$/.test(trimmed)) {
+    return { type: "at", at: trimmed };
+  }
+  return { type: "cron", cron: trimmed };
+}
+
+function formatAutomationTrigger(trigger: HostAutomationInfo["trigger"]): string {
+  switch (trigger.type) {
+    case "cron":
+      return trigger.cron;
+    case "every":
+      return trigger.every;
+    case "at":
+      return trigger.at;
+    case "event":
+      return `${trigger.server}:${trigger.event}`;
+  }
+}
+
+function formatAutomationActionPrompt(action: HostAutomationInfo["action"]): string {
+  switch (action.type) {
+    case "prompt":
+      return action.prompt;
+    case "shell":
+      return action.command;
+    case "code":
+      return action.code;
+  }
+}
+
+function belongsToProject(info: HostAutomationInfo, project: ProjectRecord): boolean {
+  const stateProjectID = readString(info.state, "projectID");
+  if (stateProjectID) {
+    return stateProjectID === project.id;
+  }
+  if (info.sessionID === project.coordinatorSessionID) {
+    return true;
+  }
+  return info.name.startsWith(`[${project.id}]`);
+}
+
+function cleanAutomationName(name: string, projectID: string): string {
+  const prefix = `[${projectID}]`;
+  if (name.startsWith(prefix)) {
+    return name.slice(prefix.length).trim() || name;
+  }
+  return name;
+}
+
+function toProjectAutomationInfo(info: HostAutomationInfo, projectID: string): ProjectAutomationInfo {
+  return {
+    id: info.id,
+    name: cleanAutomationName(info.name, projectID),
+    schedule: formatAutomationTrigger(info.trigger),
+    prompt: formatAutomationActionPrompt(info.action),
+    enabled: info.status === "active",
+  };
 }
 
 function isTechnicalNoiseMessage(text: string): boolean {
@@ -691,6 +891,8 @@ export async function setupProjectsPlugin(
       isolate?: boolean;
       branch?: string;
       model?: string;
+      tier?: ModelTier;
+      launchedByMessageID?: string;
     }): Promise<ThreadRecord | undefined> => {
       const project = await store.getProject(input.projectID);
       if (!project) return undefined;
@@ -710,7 +912,11 @@ export async function setupProjectsPlugin(
         }
       }
 
-      const parsedModel = parseModelRef(input.model) ?? modelSelectionToRef(project.threadModel);
+      const tierSelection = resolveTierModelSelection(project, input.tier);
+      const parsedModel =
+        parseModelRef(input.model) ??
+        modelSelectionToRef(tierSelection) ??
+        modelSelectionToRef(project.threadModel);
       const modelLabel = formatModelRef(parsedModel);
       const workerSession = await ctx.session.create({
         title: input.title.trim(),
@@ -737,6 +943,8 @@ export async function setupProjectsPlugin(
         worktreeDirectory,
         branch,
         model: modelLabel,
+        ...(input.tier ? { tier: input.tier } : {}),
+        ...(input.launchedByMessageID ? { launchedByMessageID: input.launchedByMessageID } : {}),
         createdAt: now,
         updatedAt: now,
       };
@@ -975,6 +1183,37 @@ export async function setupProjectsPlugin(
       return { affected: resolvedIDs.length, threadIDs: resolvedIDs };
     };
 
+    const createProjectAutomation = async (input: {
+      project: ProjectRecord;
+      name: string;
+      prompt: string;
+      schedule: string;
+    }): Promise<ProjectAutomationInfo> => {
+      const automationApi = ctx.experimental?.automation;
+      if (!automationApi) {
+        throw new Error("Automations are not available in this host.");
+      }
+      const created = await automationApi.create({
+        sessionID: input.project.coordinatorSessionID,
+        directory: input.project.directory,
+        name: input.name.trim(),
+        trigger: parseAutomationTrigger(input.schedule),
+        action: {
+          type: "prompt",
+          prompt: input.prompt.trim(),
+          to: {
+            session: input.project.coordinatorSessionID,
+          },
+        },
+        state: {
+          source: "opencode-projects",
+          projectID: input.project.id,
+        },
+      });
+      await emitChange(input.project.id, "automation_created");
+      return toProjectAutomationInfo(created, input.project.id);
+    };
+
     const agentReg = await ctx.agent.transform((editor) => {
       editor.update(COORDINATOR_AGENT_ID, (agent) => {
         agent.description = "Project Coordinator that orchestrates parallel worker threads";
@@ -988,6 +1227,126 @@ export async function setupProjectsPlugin(
       });
     });
     disposables.push(() => agentReg.dispose());
+
+    if (ctx.command) {
+      const commandReg = await ctx.command.transform((editor) => {
+        editor.add({
+          name: "btw",
+          description:
+            "Launch a parallel background thread in the current project without cluttering this conversation",
+          execute: async (invocation) => {
+            const rawText = invocation.prompt.text.trim().replace(/^\/btw\b\s*/i, "").trim();
+            const project = await store.findProjectBySession(invocation.sessionID);
+            if (!project) {
+              try {
+                await ctx.session.synthetic({
+                  sessionID: invocation.sessionID,
+                  description: "/btw",
+                  text: "Current session does not belong to an OpenCode Project.",
+                  delivery: "queue",
+                  resume: false,
+                });
+              } catch {
+                // Ignore if session cannot receive synthetic notice.
+              }
+              return;
+            }
+            if (!rawText) {
+              try {
+                await ctx.session.synthetic({
+                  sessionID: invocation.sessionID,
+                  description: "/btw",
+                  text: "Usage: /btw <task or question to run in a parallel thread>",
+                  delivery: "queue",
+                  resume: false,
+                });
+              } catch {
+                // Ignore if session cannot receive synthetic notice.
+              }
+              return;
+            }
+            const firstLine = rawText.split(/\r?\n/)[0] ?? "";
+            const title = firstLine.slice(0, 48).trim() || "Parallel task";
+            await spawnThread({
+              projectID: project.id,
+              title,
+              prompt: rawText,
+            });
+          },
+        });
+
+        editor.add({
+          name: "fork",
+          description:
+            "Create a new thread in the current project from the summary/context of the current session",
+          execute: async (invocation) => {
+            const extraInstruction = invocation.prompt.text
+              .trim()
+              .replace(/^\/fork\b\s*/i, "")
+              .trim();
+            const project = await store.findProjectBySession(invocation.sessionID);
+            if (!project) {
+              try {
+                await ctx.session.synthetic({
+                  sessionID: invocation.sessionID,
+                  description: "/fork",
+                  text: "Current session does not belong to an OpenCode Project.",
+                  delivery: "queue",
+                  resume: false,
+                });
+              } catch {
+                // Ignore if session cannot receive synthetic notice.
+              }
+              return;
+            }
+
+            const sourceThread = await store.findThreadBySession(invocation.sessionID);
+            const contextMessages = await ctx.session
+              .context({ sessionID: invocation.sessionID })
+              .catch(() => []);
+            const extracted = extractTimelineAndTodos(contextMessages);
+            const recentMessages = extracted.messages.slice(-10);
+
+            const sections: string[] = [
+              sourceThread
+                ? `Forked from thread "${sourceThread.title}" (${sourceThread.id}) in project "${project.name}".`
+                : `Forked from coordinator session of project "${project.name}".`,
+            ];
+            if (sourceThread?.goal.trim()) {
+              sections.push(`## Source Goal\n${sourceThread.goal.trim()}`);
+            }
+            if (sourceThread?.lastReportedSummary?.trim()) {
+              sections.push(`## Latest Summary\n${sourceThread.lastReportedSummary.trim()}`);
+            }
+            if (recentMessages.length > 0) {
+              const historyLines = recentMessages.map((msg) => {
+                const body = msg.text.length > 600 ? `${msg.text.slice(0, 600)}...` : msg.text;
+                return `- [${msg.role}] ${body}`;
+              });
+              sections.push(`## Recent Context\n${historyLines.join("\n")}`);
+            }
+            sections.push(
+              `## Task\n${extraInstruction || "Continue and explore next steps from the forked context above."}`,
+            );
+
+            const titleSeed =
+              (extraInstruction.split(/\r?\n/)[0] ?? "").trim() ||
+              sourceThread?.title ||
+              project.name;
+            const title = `Fork: ${titleSeed.slice(0, 42).trim()}`;
+
+            await spawnThread({
+              projectID: project.id,
+              title,
+              prompt: sections.join("\n\n"),
+              isolate: Boolean(sourceThread?.worktreeDirectory),
+              model: sourceThread?.model,
+            });
+          },
+        });
+      });
+      disposables.push(() => commandReg.dispose());
+    }
 
     const toolReg = await ctx.tool.transform((editor) => {
       editor.add({
@@ -1007,6 +1366,11 @@ export async function setupProjectsPlugin(
             model: {
               type: "string",
               description: "Optional model reference as providerID/modelID or providerID/modelID#variant",
+            },
+            tier: {
+              type: "string",
+              enum: ["fast", "standard", "heavy"],
+              description: "Optional model tier (fast, standard, heavy) configured in the project",
             },
           },
           required: ["title", "prompt"],
@@ -1031,6 +1395,8 @@ export async function setupProjectsPlugin(
             isolate: readBool(rawInput, "isolate"),
             branch: readString(rawInput, "branch"),
             model: readString(rawInput, "model"),
+            tier: parseModelTier(readString(rawInput, "tier")),
+            launchedByMessageID: context.messageID,
           });
           if (!thread) {
             return { content: "Failed to spawn thread." };
@@ -1043,6 +1409,7 @@ export async function setupProjectsPlugin(
                 title: thread.title,
                 branch: thread.branch ?? null,
                 model: thread.model ?? null,
+                tier: thread.tier ?? null,
                 directory: thread.worktreeDirectory ?? thread.directory,
                 status: thread.status,
               },
@@ -1348,6 +1715,232 @@ export async function setupProjectsPlugin(
           return { content: `Saved artifact "${artifact.title}" (${artifact.path}).` };
         },
       });
+
+      editor.add({
+        name: "project_ask_decision",
+        description:
+          "Ask the user for a quick structured decision using a form with clear selectable options.",
+        input: {
+          type: "object",
+          properties: {
+            title: { type: "string", description: "Short form title" },
+            question: { type: "string", description: "Question or prompt for the decision" },
+            options: {
+              type: "array",
+              minItems: 1,
+              description: "Selectable choices as strings or { value, label, description } objects",
+              items: {
+                anyOf: [
+                  { type: "string" },
+                  {
+                    type: "object",
+                    properties: {
+                      value: { type: "string" },
+                      label: { type: "string" },
+                      description: { type: "string" },
+                    },
+                    required: ["label"],
+                    additionalProperties: false,
+                  },
+                ],
+              },
+            },
+          },
+          required: ["title", "question", "options"],
+          additionalProperties: false,
+        },
+        execute: async (rawInput, context) => {
+          const title = readString(rawInput, "title")?.trim();
+          const question = readString(rawInput, "question")?.trim();
+          const parsedOptions = parseDecisionOptions(prop(rawInput, "options"));
+          if (!title || !question || parsedOptions.length === 0) {
+            return { content: "title, question, and at least one option are required." };
+          }
+          const createForm = ctx.session.form.create;
+          if (!createForm) {
+            return { content: "Structured forms are not supported in this host." };
+          }
+          try {
+            const form = await createForm({
+              sessionID: context.sessionID,
+              title,
+              metadata: {
+                source: "opencode-projects",
+                kind: "decision",
+              },
+              fields: [
+                {
+                  key: "decision",
+                  title: question,
+                  required: true,
+                  type: "string",
+                  options: parsedOptions,
+                  custom: true,
+                },
+              ],
+            });
+            const thread = await store.findThreadBySession(context.sessionID);
+            if (thread) {
+              await emitChange(thread.projectID, "form_created", thread.id);
+            } else {
+              const project = await store.findProjectBySession(context.sessionID);
+              if (project) {
+                await emitChange(project.id, "form_created");
+              }
+            }
+            return {
+              content: JSON.stringify(
+                {
+                  formID: form.id,
+                  title: form.title,
+                  question,
+                  options: parsedOptions,
+                },
+                null,
+                2,
+              ),
+            };
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            return { content: `Failed to create decision form: ${reason}` };
+          }
+        },
+      });
+
+      editor.add({
+        name: "project_message_project",
+        description:
+          "Send a synthetic coordination message to another project's Coordinator when cross-project messaging is allowed on both projects.",
+        input: {
+          type: "object",
+          properties: {
+            targetProjectNameOrID: {
+              type: "string",
+              description: "Target project ID or exact project name",
+            },
+            message: {
+              type: "string",
+              description: "Message content to deliver to the target project's Coordinator",
+            },
+          },
+          required: ["targetProjectNameOrID", "message"],
+          additionalProperties: false,
+        },
+        execute: async (rawInput, context) => {
+          const targetRef = readString(rawInput, "targetProjectNameOrID")?.trim();
+          const message = readString(rawInput, "message")?.trim();
+          if (!targetRef || !message) {
+            return { content: "targetProjectNameOrID and message are required." };
+          }
+          const sourceProject = await store.findProjectBySession(context.sessionID);
+          if (!sourceProject) {
+            return { content: "Current session does not belong to a project." };
+          }
+          if (sourceProject.allowCrossProjectMessaging === false) {
+            return {
+              content: `Project "${sourceProject.name}" has cross-project messaging disabled.`,
+            };
+          }
+
+          const allProjects = await store.listProjects();
+          const lowerTarget = targetRef.toLowerCase();
+          const targetProject =
+            allProjects.find((item) => item.id === targetRef) ??
+            allProjects.find((item) => item.name.trim().toLowerCase() === lowerTarget);
+          if (!targetProject) {
+            return { content: `Target project "${targetRef}" not found.` };
+          }
+          if (targetProject.id === sourceProject.id) {
+            return { content: "Target project must be a different project." };
+          }
+          if (targetProject.allowCrossProjectMessaging === false) {
+            return {
+              content: `Target project "${targetProject.name}" has cross-project messaging disabled.`,
+            };
+          }
+
+          try {
+            await ctx.session.synthetic({
+              sessionID: targetProject.coordinatorSessionID,
+              description: `⇄ Mensaje desde ${sourceProject.name}`,
+              text: [
+                `⇄ Cross-project message from "${sourceProject.name}" (${sourceProject.id}):`,
+                "",
+                message,
+              ].join("\n"),
+              metadata: {
+                source: "opencode-projects",
+                kind: "cross_project_message",
+                fromProjectID: sourceProject.id,
+                fromProjectName: sourceProject.name,
+                toProjectID: targetProject.id,
+                fromSessionID: context.sessionID,
+              },
+              delivery: "queue",
+              resume: true,
+            });
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            return {
+              content: `Failed to deliver cross-project message to "${targetProject.name}": ${reason}`,
+            };
+          }
+
+          await store.mutateProject(targetProject.id, (current) => ({
+            ...current,
+            updatedAt: Date.now(),
+          }));
+          await syncCoordinatorContext(targetProject.id);
+          await syncCoordinatorContext(sourceProject.id);
+          await emitChange(targetProject.id, "cross_project_message");
+          return {
+            content: `Sent cross-project message from "${sourceProject.name}" to "${targetProject.name}" (${targetProject.id}).`,
+          };
+        },
+      });
+
+      editor.add({
+        name: "project_schedule_task",
+        description:
+          "Schedule a recurring or timed automation task for the current project.",
+        input: {
+          type: "object",
+          properties: {
+            name: { type: "string", description: "Short name for the scheduled task" },
+            prompt: { type: "string", description: "Prompt to execute on schedule" },
+            schedule: {
+              type: "string",
+              description: "Cron expression (e.g. '0 9 * * 1-5'), interval (e.g. '1h', 'every 30m'), or ISO timestamp",
+            },
+          },
+          required: ["name", "prompt", "schedule"],
+          additionalProperties: false,
+        },
+        execute: async (rawInput, context) => {
+          const name = readString(rawInput, "name")?.trim();
+          const prompt = readString(rawInput, "prompt")?.trim();
+          const schedule = readString(rawInput, "schedule")?.trim();
+          if (!name || !prompt || !schedule) {
+            return { content: "name, prompt, and schedule are required." };
+          }
+          const project = await store.findProjectBySession(context.sessionID);
+          if (!project) {
+            return { content: "Current session does not belong to a project." };
+          }
+          try {
+            const automation = await createProjectAutomation({
+              project,
+              name,
+              prompt,
+              schedule,
+            });
+            return { content: JSON.stringify(automation, null, 2) };
+          } catch (error) {
+            const reason = error instanceof Error ? error.message : String(error);
+            return { content: `Failed to schedule task: ${reason}` };
+          }
+        },
+      });
     });
     disposables.push(() => toolReg.dispose());
 
@@ -1442,6 +2035,8 @@ export async function setupProjectsPlugin(
         const paused = readBool(rawInput, "paused");
         const coordinatorModelInput = readString(rawInput, "coordinatorModel");
         const threadModelInput = readString(rawInput, "threadModel");
+        const rawModelTiers = prop(rawInput, "modelTiers");
+        const allowCrossProjectMessaging = readBool(rawInput, "allowCrossProjectMessaging");
 
         const updated = await store.mutateProject(projectID, (project) => {
           const nextCoordinatorModel =
@@ -1456,6 +2051,14 @@ export async function setupProjectsPlugin(
               : threadModelInput.trim() === ""
                 ? undefined
                 : (toModelSelection(threadModelInput) ?? project.threadModel);
+          const nextModelTiers =
+            rawModelTiers === undefined
+              ? project.modelTiers
+              : mergeProjectModelTiers(project.modelTiers, rawModelTiers);
+          const nextAllowCrossProjectMessaging =
+            allowCrossProjectMessaging !== undefined
+              ? allowCrossProjectMessaging
+              : project.allowCrossProjectMessaging;
           return {
             ...project,
             name: name !== undefined ? name.trim() || project.name : project.name,
@@ -1465,6 +2068,8 @@ export async function setupProjectsPlugin(
             paused: paused ?? project.paused,
             coordinatorModel: nextCoordinatorModel,
             threadModel: nextThreadModel,
+            modelTiers: nextModelTiers,
+            allowCrossProjectMessaging: nextAllowCrossProjectMessaging,
             updatedAt: Date.now(),
           };
         });
@@ -1513,6 +2118,7 @@ export async function setupProjectsPlugin(
           isolate: readBool(rawInput, "isolate"),
           branch: readString(rawInput, "branch"),
           model: readString(rawInput, "model"),
+          tier: parseModelTier(readString(rawInput, "tier")),
         });
         if (!thread) {
           return context.error("not_found", "Project not found", { projectID });
@@ -1942,6 +2548,161 @@ export async function setupProjectsPlugin(
         }
         return result;
       },
+      getProjectUsage: async (rawInput, context) => {
+        const projectID = readString(rawInput, "projectID") ?? "";
+        const snapshot = await store.getSnapshot(projectID);
+        if (!snapshot) {
+          return context.error("not_found", "Project not found", { projectID });
+        }
+
+        const readSessionUsage = async (
+          sessionID: string,
+          fallback?: TokenCostSummary,
+        ): Promise<TokenCostSummary> => {
+          try {
+            const messages = await ctx.session.context({ sessionID });
+            return summarizeContextUsage(messages);
+          } catch {
+            return fallback ?? { inputTokens: 0, outputTokens: 0, costUsd: 0 };
+          }
+        };
+
+        const coordinator = await readSessionUsage(snapshot.project.coordinatorSessionID);
+        const threads = await Promise.all(
+          snapshot.threads.map(async (thread) => {
+            const usage = await readSessionUsage(thread.sessionID, thread.usage);
+            return {
+              threadID: thread.id,
+              title: thread.title,
+              model: thread.model ?? null,
+              inputTokens: usage.inputTokens,
+              outputTokens: usage.outputTokens,
+              costUsd: usage.costUsd,
+            };
+          }),
+        );
+
+        let totalInputTokens = coordinator.inputTokens;
+        let totalOutputTokens = coordinator.outputTokens;
+        let totalCostUsd = coordinator.costUsd;
+        for (const item of threads) {
+          totalInputTokens += item.inputTokens;
+          totalOutputTokens += item.outputTokens;
+          totalCostUsd += item.costUsd;
+        }
+
+        return {
+          projectID: snapshot.project.id,
+          totalInputTokens,
+          totalOutputTokens,
+          totalCostUsd,
+          coordinator: { ...coordinator },
+          threads,
+        };
+      },
+      addContextItem: async (rawInput, context) => {
+        const projectID = readString(rawInput, "projectID") ?? "";
+        const kind = parseContextKind(readString(rawInput, "kind"));
+        const label = readString(rawInput, "label")?.trim() ?? "";
+        const target = readString(rawInput, "target")?.trim() ?? "";
+        if (!kind || !label || !target) {
+          return context.error("invalid_input", "kind, label, and target are required", {
+            reason: "invalid_context_item",
+          });
+        }
+        const item: ContextItem = {
+          id: makeId("ctx"),
+          kind,
+          label,
+          target,
+          addedAt: Date.now(),
+        };
+        const updated = await store.addContextItem(projectID, item);
+        if (!updated) {
+          return context.error("not_found", "Project not found", { projectID });
+        }
+        await syncCoordinatorContext(updated.id);
+        await emitChange(updated.id, "context_item_added");
+        const snapshot = await store.getSnapshot(updated.id);
+        if (!snapshot) {
+          return context.error("not_found", "Project not found", { projectID: updated.id });
+        }
+        return { snapshot: { ...snapshot } };
+      },
+      removeContextItem: async (rawInput, context) => {
+        const projectID = readString(rawInput, "projectID") ?? "";
+        const itemID = readString(rawInput, "itemID")?.trim() ?? "";
+        const updated = await store.removeContextItem(projectID, itemID);
+        if (!updated) {
+          return context.error("not_found", "Project not found", { projectID });
+        }
+        await syncCoordinatorContext(updated.id);
+        await emitChange(updated.id, "context_item_removed");
+        const snapshot = await store.getSnapshot(updated.id);
+        if (!snapshot) {
+          return context.error("not_found", "Project not found", { projectID: updated.id });
+        }
+        return { snapshot: { ...snapshot } };
+      },
+      listAutomations: async (rawInput, context) => {
+        const projectID = readString(rawInput, "projectID") ?? "";
+        const project = await store.getProject(projectID);
+        if (!project) {
+          return context.error("not_found", "Project not found", { projectID });
+        }
+        const automationApi = ctx.experimental?.automation;
+        if (!automationApi) {
+          return { automations: [], supported: false };
+        }
+        try {
+          const all = await automationApi.list({ directory: project.directory });
+          const automations = all
+            .filter((item) => belongsToProject(item, project))
+            .map((item) => ({ ...toProjectAutomationInfo(item, project.id) }));
+          return { automations, supported: true };
+        } catch {
+          return { automations: [], supported: false };
+        }
+      },
+      createAutomation: async (rawInput, context) => {
+        const projectID = readString(rawInput, "projectID") ?? "";
+        const project = await store.getProject(projectID);
+        if (!project) {
+          return context.error("not_found", "Project not found", { projectID });
+        }
+        const name = readString(rawInput, "name")?.trim() ?? "";
+        const prompt = readString(rawInput, "prompt")?.trim() ?? "";
+        const schedule = readString(rawInput, "schedule")?.trim() ?? "";
+        if (!name || !prompt || !schedule) {
+          return context.error("invalid_input", "name, prompt, and schedule are required", {
+            reason: "missing_required_fields",
+          });
+        }
+        try {
+          const automation = await createProjectAutomation({ project, name, prompt, schedule });
+          return { automation: { ...automation } };
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          return context.error("unavailable", reason, { reason: "automation_create_failed" });
+        }
+      },
+      deleteAutomation: async (rawInput) => {
+        const projectID = readString(rawInput, "projectID") ?? "";
+        const automationID = readString(rawInput, "automationID")?.trim() ?? "";
+        const automationApi = ctx.experimental?.automation;
+        if (!automationApi || !automationID) {
+          return { deleted: false };
+        }
+        try {
+          await automationApi.delete({ automationID });
+          if (projectID) {
+            await emitChange(projectID, "automation_deleted");
+          }
+          return { deleted: true };
+        } catch {
+          return { deleted: false };
+        }
+      },
     });
     disposables.push(() => rpcReg.dispose());
 
@@ -2039,6 +2800,13 @@ export async function setupProjectsPlugin(
           await emitChange(updated.projectID, "thread_interrupted", updated.id);
         }
       } else if (event.type === "session.execution.succeeded" || event.type === "session.idle") {
+        let latestUsage: TokenCostSummary | undefined;
+        try {
+          const messages = await ctx.session.context({ sessionID: found.sessionID });
+          latestUsage = summarizeContextUsage(messages);
+        } catch {
+          // Ignore if session context is unavailable.
+        }
         const updated = await store.mutateThread(found.id, (current) => {
           if (current.status !== "working") return undefined;
           const nextStatus: ThreadStatus = current.prUrl ? "ready_for_review" : "idle";
@@ -2046,6 +2814,7 @@ export async function setupProjectsPlugin(
             ...current,
             status: nextStatus,
             subtitle: nextStatus === "ready_for_review" ? "PR lista para revisar" : "Turno terminado",
+            ...(latestUsage ? { usage: latestUsage } : {}),
             updatedAt: Date.now(),
           };
         });

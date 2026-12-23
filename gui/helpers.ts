@@ -1,0 +1,784 @@
+import ui from "@opencode/ui";
+import type {
+  ActiveStepInfo,
+  AutomationItem,
+  AutomationsState,
+  ContextItem,
+  GroupSpec,
+  ModelTier,
+  ModelTiersConfig,
+  PendingPermission,
+  ProjectSnapshot,
+  ProjectSummary,
+  ProjectUsageState,
+  ProjectUsageSummary,
+  ThreadRecord,
+  ThreadStatus,
+  ThreadTimelineState,
+  ThreadUsageEntry,
+  TimelineMessage,
+  TimelineTodo,
+  TodoStatus,
+} from "./types";
+
+export const GROUP_ORDER: GroupSpec[] = [
+  { status: "waiting_on_you", label: "Esperando tu respuesta", defaultOpen: true },
+  { status: "ready_for_review", label: "Listos para revisar", defaultOpen: true },
+  { status: "working", label: "Trabajando", defaultOpen: true },
+  { status: "landing", label: "Integrando", defaultOpen: true },
+  { status: "idle", label: "Inactivos", defaultOpen: true },
+  { status: "resolved", label: "Resueltos", defaultOpen: false },
+];
+
+export const LABEL_MUTED: UiTextProps = Object.freeze({
+  size: 11,
+  weight: "semibold",
+  color: "text-muted",
+});
+export const LABEL_FIELD: UiTextProps = Object.freeze({
+  size: 12,
+  weight: "medium",
+  color: "text-strong",
+});
+export const TEXT_HINT: UiTextProps = Object.freeze({ size: 11, color: "text-weak" });
+export const TEXT_FAINT: UiTextProps = Object.freeze({ size: 11, color: "text-weaker" });
+
+// Safe object accessors compatible with Psychoscript (zero Reflect, zero casts, zero !).
+export function getProp(obj: unknown, key: string): unknown {
+  if (typeof obj !== "object" || obj === null) return undefined;
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === key) return v;
+  }
+  return undefined;
+}
+
+export function getString(obj: unknown, key: string): string | undefined {
+  const value = getProp(obj, key);
+  return typeof value === "string" ? value : undefined;
+}
+
+export function getNumber(obj: unknown, key: string): number | undefined {
+  const value = getProp(obj, key);
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+export function getBool(obj: unknown, key: string): boolean | undefined {
+  const value = getProp(obj, key);
+  return typeof value === "boolean" ? value : undefined;
+}
+
+export function getArray(obj: unknown, key: string): unknown[] | undefined {
+  const value = getProp(obj, key);
+  return Array.isArray(value) ? value : undefined;
+}
+
+export function isValidThreadStatus(value: unknown): value is ThreadStatus {
+  return (
+    value === "waiting_on_you" ||
+    value === "ready_for_review" ||
+    value === "working" ||
+    value === "landing" ||
+    value === "idle" ||
+    value === "resolved"
+  );
+}
+
+export function isModelTier(value: unknown): value is ModelTier {
+  return value === "fast" || value === "standard" || value === "heavy";
+}
+
+export function unwrapRpc(json: unknown): unknown {
+  const output = getProp(json, "output");
+  return output !== undefined ? output : json;
+}
+
+export function isProjectSnapshot(value: unknown): value is ProjectSnapshot {
+  const project = getProp(value, "project");
+  const threads = getProp(value, "threads");
+  return (
+    typeof project === "object" &&
+    project !== null &&
+    typeof getProp(project, "coordinatorSessionID") === "string" &&
+    Array.isArray(threads)
+  );
+}
+
+export function isProjectSummaryList(value: unknown): value is ProjectSummary[] {
+  return Array.isArray(value);
+}
+
+export function formatModelRef(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (typeof value !== "object" || value === null) return "";
+  const providerID = getString(value, "providerID");
+  const modelID = getString(value, "modelID") ?? getString(value, "id");
+  const variant = getString(value, "variant");
+  if (!providerID || !modelID) return "";
+  return variant ? `${providerID}/${modelID}#${variant}` : `${providerID}/${modelID}`;
+}
+
+export function parseModelTiers(value: unknown): ModelTiersConfig {
+  if (typeof value !== "object" || value === null) return {};
+  const fast = formatModelRef(getProp(value, "fast"));
+  const standard = formatModelRef(getProp(value, "standard"));
+  const heavy = formatModelRef(getProp(value, "heavy"));
+  return {
+    fast: fast || undefined,
+    standard: standard || undefined,
+    heavy: heavy || undefined,
+  };
+}
+
+export function formatShortModelName(modelRef: string, catalog: ModelEntry[]): string {
+  const trimmed = modelRef.trim();
+  if (!trimmed) return "Modelo predeterminado";
+  const hashIdx = trimmed.indexOf("#");
+  const baseRef = hashIdx > 0 ? trimmed.slice(0, hashIdx) : trimmed;
+  const variant = hashIdx > 0 ? trimmed.slice(hashIdx + 1) : "";
+  const slashIdx = baseRef.indexOf("/");
+  if (slashIdx > 0 && slashIdx < baseRef.length - 1) {
+    const providerId = baseRef.slice(0, slashIdx);
+    const modelId = baseRef.slice(slashIdx + 1);
+    const match = catalog.find(
+      (entry) => entry.providerId === providerId && entry.modelId === modelId,
+    );
+    const label = match && match.name ? match.name : modelId;
+    return variant ? `${label} · ${variant}` : label;
+  }
+  return trimmed;
+}
+
+export function formatRelativeTime(timestamp: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+  if (diffSec < 60) return "ahora";
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `${diffHours}h`;
+  return `${Math.floor(diffHours / 24)}d`;
+}
+
+export function formatElapsedTime(timestamp: number): string {
+  const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+  if (diffSec < 60) return `${diffSec}s`;
+  const mins = Math.floor(diffSec / 60);
+  const secs = diffSec % 60;
+  if (mins < 60) return `${mins}m ${secs < 10 ? `0${secs}` : String(secs)}s`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return `${hours}h ${remMins < 10 ? `0${remMins}` : String(remMins)}m`;
+}
+
+export function formatTokens(count: number): string {
+  const n = Math.max(0, Math.round(count));
+  if (n < 1000) return String(n);
+  if (n < 1_000_000) return `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k`;
+  return `${(n / 1_000_000).toFixed(2)}M`;
+}
+
+export function formatCost(usd: number): string {
+  const safe = Math.max(0, Number.isFinite(usd) ? usd : 0);
+  if (safe === 0) return "$0.00";
+  if (safe < 0.01) return `$${safe.toFixed(4)}`;
+  return `$${safe.toFixed(2)}`;
+}
+
+export function parseSinglePermission(raw: unknown): PendingPermission | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const requestID = getString(raw, "requestID") ?? getString(raw, "id");
+  if (!requestID) return null;
+  const title =
+    getString(raw, "title") ??
+    getString(raw, "permission") ??
+    getString(raw, "action") ??
+    getString(raw, "tool") ??
+    "Permiso solicitado";
+
+  const detailDirect =
+    getString(raw, "message") ??
+    getString(raw, "detail") ??
+    getString(raw, "description") ??
+    getString(raw, "command") ??
+    getString(raw, "pattern");
+
+  const patterns = getArray(raw, "resources") ?? getArray(raw, "patterns");
+  const resourceParts: string[] = [];
+  if (patterns && patterns.length > 0) {
+    for (const item of patterns) {
+      if (typeof item === "string" && item.trim()) resourceParts.push(item.trim());
+    }
+  }
+  const resourcesText = resourceParts.join(", ");
+
+  if (detailDirect && resourcesText && detailDirect !== resourcesText) {
+    return { requestID, title, detail: `${detailDirect} · ${resourcesText}` };
+  }
+  if (detailDirect) {
+    return { requestID, title, detail: detailDirect };
+  }
+  if (resourcesText) {
+    return { requestID, title, detail: resourcesText };
+  }
+
+  const metadata = getProp(raw, "metadata");
+  const metaDetail =
+    getString(metadata, "command") ??
+    getString(metadata, "path") ??
+    getString(metadata, "description");
+
+  return {
+    requestID,
+    title,
+    detail: metaDetail ?? "",
+  };
+}
+
+export function extractPendingPermissions(source: unknown): PendingPermission[] {
+  if (typeof source !== "object" || source === null) return [];
+  const found: PendingPermission[] = [];
+  const seen = new Set<string>();
+
+  const pushIfValid = (raw: unknown): void => {
+    const parsed = parseSinglePermission(raw);
+    if (!parsed || seen.has(parsed.requestID)) return;
+    seen.add(parsed.requestID);
+    found.push(parsed);
+  };
+
+  const single = getProp(source, "pendingPermission");
+  if (single !== undefined) pushIfValid(single);
+
+  const listKeys = ["pendingPermissions", "permissions"];
+  for (const key of listKeys) {
+    const arr = getArray(source, key);
+    if (!arr) continue;
+    for (const item of arr) {
+      pushIfValid(item);
+    }
+  }
+
+  return found;
+}
+
+export function mergePermissions(
+  primary: PendingPermission[],
+  secondary: PendingPermission[],
+): PendingPermission[] {
+  const merged: PendingPermission[] = [];
+  const seen = new Set<string>();
+  for (const perm of primary) {
+    if (seen.has(perm.requestID)) continue;
+    seen.add(perm.requestID);
+    merged.push(perm);
+  }
+  for (const perm of secondary) {
+    if (seen.has(perm.requestID)) continue;
+    seen.add(perm.requestID);
+    merged.push(perm);
+  }
+  return merged;
+}
+
+function extractPartTextAndTools(parts: unknown[]): { text: string; tools: string[] } {
+  const chunks: string[] = [];
+  const tools: string[] = [];
+  for (const part of parts) {
+    if (typeof part === "string") {
+      if (part.trim()) chunks.push(part);
+      continue;
+    }
+    if (typeof part !== "object" || part === null) continue;
+    const partType = getString(part, "type");
+    if (partType === "text" || partType === undefined) {
+      const text = getString(part, "text") ?? getString(part, "content");
+      if (text && text.trim()) chunks.push(text.trim());
+    } else if (partType === "tool-call" || partType === "tool" || partType === "tool_use") {
+      const toolName =
+        getString(part, "toolName") ??
+        getString(part, "tool") ??
+        getString(part, "name");
+      if (toolName && !tools.includes(toolName)) {
+        tools.push(toolName);
+      }
+    }
+  }
+  return { text: chunks.join("\n\n"), tools };
+}
+
+export function parseTimelineMessages(payload: unknown): TimelineMessage[] {
+  const rawList =
+    getArray(payload, "messages") ??
+    getArray(payload, "timeline") ??
+    getArray(payload, "items") ??
+    getArray(payload, "entries") ??
+    (Array.isArray(payload) ? payload : []);
+
+  const result: TimelineMessage[] = [];
+
+  for (let i = 0; i < rawList.length; i += 1) {
+    const item = rawList[i];
+    if (typeof item !== "object" || item === null) continue;
+
+    const info = getProp(item, "info");
+    const rawRole = getString(item, "role") ?? getString(info, "role");
+    if (rawRole !== "user" && rawRole !== "assistant") continue;
+
+    let text = getString(item, "text") ?? getString(item, "body") ?? "";
+    const tools: string[] = [];
+
+    const directContent = getProp(item, "content");
+    if (typeof directContent === "string" && !text) {
+      text = directContent;
+    } else if (Array.isArray(directContent)) {
+      const parsed = extractPartTextAndTools(directContent);
+      if (!text) text = parsed.text;
+      for (const tool of parsed.tools) {
+        if (!tools.includes(tool)) tools.push(tool);
+      }
+    }
+
+    const parts = getArray(item, "parts");
+    if (parts) {
+      const parsed = extractPartTextAndTools(parts);
+      if (!text) text = parsed.text;
+      for (const tool of parsed.tools) {
+        if (!tools.includes(tool)) tools.push(tool);
+      }
+    }
+
+    const rawTools = getArray(item, "tools");
+    if (rawTools) {
+      for (const entry of rawTools) {
+        const name =
+          typeof entry === "string"
+            ? entry
+            : getString(entry, "name") ?? getString(entry, "tool");
+        if (name && !tools.includes(name)) tools.push(name);
+      }
+    }
+
+    const trimmedText = text.trim();
+    if (!trimmedText && tools.length === 0) continue;
+
+    const id = getString(item, "id") ?? getString(info, "id") ?? `msg-${i}`;
+    const infoTime = getProp(info, "time");
+    const createdAt =
+      getNumber(item, "createdAt") ??
+      getNumber(item, "timestamp") ??
+      getNumber(infoTime, "created");
+
+    result.push({
+      id,
+      role: rawRole,
+      text: trimmedText,
+      tools,
+      createdAt,
+    });
+  }
+
+  return result;
+}
+
+export function parseTimelineTodos(payload: unknown): TimelineTodo[] {
+  const threadObj = getProp(payload, "thread");
+  const rawList = getArray(payload, "todos") ?? getArray(threadObj, "todos") ?? [];
+  const result: TimelineTodo[] = [];
+
+  for (let i = 0; i < rawList.length; i += 1) {
+    const item = rawList[i];
+    if (typeof item !== "object" || item === null) continue;
+    const content = (
+      getString(item, "content") ??
+      getString(item, "title") ??
+      getString(item, "text") ??
+      getString(item, "label") ??
+      ""
+    ).trim();
+    if (!content) continue;
+
+    const rawStatus = (getString(item, "status") ?? "pending").toLowerCase();
+    let status: TodoStatus = "pending";
+    if (rawStatus === "completed" || rawStatus === "done") {
+      status = "completed";
+    } else if (
+      rawStatus === "in_progress" ||
+      rawStatus === "in-progress" ||
+      rawStatus === "running" ||
+      rawStatus === "active"
+    ) {
+      status = "in_progress";
+    } else if (rawStatus === "cancelled" || rawStatus === "canceled") {
+      status = "cancelled";
+    }
+
+    const id = getString(item, "id") ?? `todo-${i}`;
+    result.push({ id, content, status });
+  }
+
+  return result;
+}
+
+export function parseActiveStep(payload: unknown): ActiveStepInfo | null {
+  const threadObj = getProp(payload, "thread");
+  const raw = getProp(payload, "activeStep") ?? getProp(threadObj, "activeStep");
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed ? { label: trimmed } : null;
+  }
+  if (typeof raw !== "object" || raw === null) return null;
+  const label = (
+    getString(raw, "label") ??
+    getString(raw, "title") ??
+    getString(raw, "detail") ??
+    getString(raw, "tool") ??
+    ""
+  ).trim();
+  if (!label) return null;
+  const tool = getString(raw, "tool");
+  const startedAt =
+    getNumber(raw, "startedAt") ??
+    getNumber(raw, "since") ??
+    getNumber(raw, "timestamp");
+  return { label, tool, startedAt };
+}
+
+export function extractEventSessionId(event: ServerEvent<unknown>): string | undefined {
+  const data = event.data;
+  const info = getProp(data, "info");
+  const part = getProp(data, "part");
+  const session = getProp(data, "session");
+  return (
+    getString(data, "sessionID") ??
+    getString(data, "sessionId") ??
+    getString(info, "sessionID") ??
+    getString(info, "sessionId") ??
+    getString(part, "sessionID") ??
+    getString(part, "sessionId") ??
+    getString(session, "id") ??
+    getString(data, "id")
+  );
+}
+
+export function mergeThreadFromPayload(existing: ThreadRecord, raw: unknown): ThreadRecord {
+  if (typeof raw !== "object" || raw === null) return existing;
+  const nextStatusRaw = getProp(raw, "status");
+  const status: ThreadStatus = isValidThreadStatus(nextStatusRaw) ? nextStatusRaw : existing.status;
+  const subtitle = getString(raw, "subtitle") ?? existing.subtitle;
+  const waitingReason = getString(raw, "waitingReason");
+  const branch = getString(raw, "branch") ?? existing.branch;
+  const prUrl = getString(raw, "prUrl") ?? existing.prUrl;
+  const prNumber = getNumber(raw, "prNumber") ?? existing.prNumber;
+  const updatedAt = getNumber(raw, "updatedAt") ?? existing.updatedAt;
+  const lastReportedSummary =
+    getString(raw, "lastReportedSummary") ?? existing.lastReportedSummary;
+  const sessionID = getString(raw, "sessionID") ?? existing.sessionID;
+  const launchedByMessageID =
+    getString(raw, "launchedByMessageID") ?? existing.launchedByMessageID;
+  const rawTier = getProp(raw, "tier");
+  const tier = isModelTier(rawTier) ? rawTier : existing.tier;
+  const modelRef = formatModelRef(getProp(raw, "model"));
+
+  return {
+    ...existing,
+    sessionID,
+    status,
+    subtitle,
+    waitingReason:
+      waitingReason !== undefined
+        ? waitingReason
+        : status === "waiting_on_you"
+          ? existing.waitingReason
+          : undefined,
+    branch,
+    prUrl,
+    prNumber,
+    model: modelRef || undefined,
+    tier,
+    launchedByMessageID,
+    updatedAt,
+    lastReportedSummary,
+  };
+}
+
+function formatAutomationTrigger(raw: unknown): string {
+  if (typeof raw === "string") return raw;
+  if (typeof raw !== "object" || raw === null) return "Programada";
+  const t = getString(raw, "type");
+  if (t === "every") {
+    const every = getString(raw, "every");
+    return every ? `Cada ${every}` : "Intervalo";
+  }
+  if (t === "cron") {
+    const cron = getString(raw, "cron");
+    return cron ? `Cron: ${cron}` : "Cron";
+  }
+  if (t === "at") {
+    const at = getString(raw, "at");
+    return at ? `En: ${at}` : "Una vez";
+  }
+  if (t === "event") {
+    const server = getString(raw, "server") ?? "";
+    const event = getString(raw, "event") ?? "";
+    return event ? `Evento: ${server ? `${server}/` : ""}${event}` : "Evento";
+  }
+  const expr = getString(raw, "schedule") ?? getString(raw, "expression");
+  return expr ?? "Programada";
+}
+
+export function parseAutomationsPayload(payload: unknown): {
+  disabled: boolean;
+  disabledReason: string | null;
+  items: AutomationItem[];
+} {
+  const supported = getBool(payload, "supported");
+  const enabled = getBool(payload, "enabled");
+  const disabledFlag = getBool(payload, "disabled");
+  const available = getBool(payload, "available");
+  const disabled =
+    supported === false || enabled === false || disabledFlag === true || available === false;
+  const disabledReason =
+    getString(payload, "reason") ??
+    getString(payload, "message") ??
+    (disabled
+      ? "Las automatizaciones están desactivadas en este servidor o proyecto."
+      : null);
+
+  const rawList =
+    getArray(payload, "automations") ??
+    getArray(payload, "items") ??
+    (Array.isArray(payload) ? payload : []);
+
+  const items: AutomationItem[] = [];
+  for (let i = 0; i < rawList.length; i += 1) {
+    const raw = rawList[i];
+    if (typeof raw !== "object" || raw === null) continue;
+    const id = getString(raw, "id") ?? `auto-${i}`;
+    const name = getString(raw, "name") ?? getString(raw, "title") ?? "Automatización";
+    const itemEnabled = getBool(raw, "enabled");
+    const status =
+      getString(raw, "status") ??
+      (itemEnabled === false ? "paused" : "active");
+    const triggerRaw = getProp(raw, "trigger") ?? getString(raw, "schedule");
+    const triggerLabel =
+      getString(raw, "triggerLabel") ?? formatAutomationTrigger(triggerRaw);
+    const actionObj = getProp(raw, "action");
+    const prompt =
+      getString(raw, "prompt") ?? getString(actionObj, "prompt") ?? "";
+    const nextDueAt = getString(raw, "nextDueAt") ?? getString(raw, "nextRunAt");
+    const lastRunAt = getString(raw, "lastRunAt");
+    const lastOutcome = getString(raw, "lastOutcome");
+    const runCount = getNumber(raw, "runCount");
+
+    items.push({
+      id,
+      name,
+      status,
+      triggerLabel,
+      prompt,
+      nextDueAt,
+      lastRunAt,
+      lastOutcome,
+      runCount,
+    });
+  }
+
+  return { disabled, disabledReason, items };
+}
+
+export function parseProjectUsagePayload(payload: unknown): ProjectUsageSummary {
+  const root = getProp(payload, "usage") ?? payload;
+  const rawThreads =
+    getArray(root, "threads") ??
+    getArray(root, "byThread") ??
+    getArray(payload, "threads") ??
+    [];
+
+  const threads: ThreadUsageEntry[] = [];
+  let sumInput = 0;
+  let sumOutput = 0;
+  let sumReasoning = 0;
+  let sumCacheRead = 0;
+  let sumCacheWrite = 0;
+  let sumTotal = 0;
+  let sumCost = 0;
+
+  for (let i = 0; i < rawThreads.length; i += 1) {
+    const item = rawThreads[i];
+    if (typeof item !== "object" || item === null) continue;
+    const threadID = getString(item, "threadID") ?? getString(item, "id") ?? `thread-${i}`;
+    const title = getString(item, "title") ?? getString(item, "name") ?? threadID;
+    const model = getString(item, "model") ?? undefined;
+    const inputTokens = getNumber(item, "inputTokens") ?? getNumber(item, "input") ?? 0;
+    const outputTokens = getNumber(item, "outputTokens") ?? getNumber(item, "output") ?? 0;
+    const reasoningTokens =
+      getNumber(item, "reasoningTokens") ?? getNumber(item, "reasoning") ?? 0;
+    const cacheReadTokens =
+      getNumber(item, "cacheReadTokens") ?? getNumber(item, "cacheRead") ?? 0;
+    const cacheWriteTokens =
+      getNumber(item, "cacheWriteTokens") ?? getNumber(item, "cacheWrite") ?? 0;
+    const totalTokens =
+      getNumber(item, "totalTokens") ??
+      inputTokens + outputTokens + reasoningTokens + cacheReadTokens + cacheWriteTokens;
+    const cost =
+      getNumber(item, "costUsd") ??
+      getNumber(item, "cost") ??
+      getNumber(item, "totalCost") ??
+      0;
+
+    sumInput += inputTokens;
+    sumOutput += outputTokens;
+    sumReasoning += reasoningTokens;
+    sumCacheRead += cacheReadTokens;
+    sumCacheWrite += cacheWriteTokens;
+    sumTotal += totalTokens;
+    sumCost += cost;
+
+    threads.push({
+      threadID,
+      title,
+      model,
+      inputTokens,
+      outputTokens,
+      reasoningTokens,
+      cacheReadTokens,
+      cacheWriteTokens,
+      totalTokens,
+      cost,
+    });
+  }
+
+  const coordObj = getProp(root, "coordinator");
+  const coordInput = getNumber(coordObj, "inputTokens") ?? 0;
+  const coordOutput = getNumber(coordObj, "outputTokens") ?? 0;
+  const coordinatorTokens = coordInput + coordOutput;
+  const coordinatorCost =
+    getNumber(coordObj, "costUsd") ?? getNumber(coordObj, "cost") ?? 0;
+
+  const totalsObj = getProp(root, "totals") ?? getProp(root, "total") ?? root;
+  const inputTokens =
+    getNumber(totalsObj, "totalInputTokens") ??
+    getNumber(totalsObj, "inputTokens") ??
+    sumInput + coordInput;
+  const outputTokens =
+    getNumber(totalsObj, "totalOutputTokens") ??
+    getNumber(totalsObj, "outputTokens") ??
+    sumOutput + coordOutput;
+  const reasoningTokens = getNumber(totalsObj, "reasoningTokens") ?? sumReasoning;
+  const cacheReadTokens = getNumber(totalsObj, "cacheReadTokens") ?? sumCacheRead;
+  const cacheWriteTokens = getNumber(totalsObj, "cacheWriteTokens") ?? sumCacheWrite;
+  const totalTokens =
+    getNumber(totalsObj, "totalTokens") ??
+    inputTokens + outputTokens + reasoningTokens + cacheReadTokens + cacheWriteTokens;
+  const totalCost =
+    getNumber(totalsObj, "totalCostUsd") ??
+    getNumber(totalsObj, "totalCost") ??
+    getNumber(totalsObj, "cost") ??
+    sumCost + coordinatorCost;
+
+  return {
+    inputTokens,
+    outputTokens,
+    reasoningTokens,
+    cacheReadTokens,
+    cacheWriteTokens,
+    totalTokens,
+    totalCost,
+    coordinatorTokens,
+    coordinatorCost,
+    threads,
+  };
+}
+
+export function deriveContextLabel(target: string): string {
+  const trimmed = target.trim().replace(/[\\/]+$/, "");
+  if (!trimmed) return "Elemento";
+  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+    const withoutProto = trimmed.replace(/^https?:\/\//, "");
+    return withoutProto.length > 48 ? withoutProto.slice(0, 48) : withoutProto;
+  }
+  const slashIdx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  if (slashIdx >= 0 && slashIdx < trimmed.length - 1) {
+    return trimmed.slice(slashIdx + 1);
+  }
+  return trimmed;
+}
+
+export function statusIcon(status: ThreadStatus): UiNode {
+  if (status === "working") {
+    return ui.loader({ size: 12 });
+  }
+  if (status === "waiting_on_you") {
+    return ui.icon("circle-exclamation", { size: 13, tone: "warning" });
+  }
+  if (status === "ready_for_review") {
+    return ui.icon("circle-check", { size: 13, tone: "success" });
+  }
+  if (status === "landing") {
+    return ui.icon("branch", { size: 13, tone: "accent" });
+  }
+  if (status === "resolved") {
+    return ui.icon("check", { size: 13, color: "icon-weaker" });
+  }
+  return ui.icon("clock", { size: 13, color: "icon-weak" });
+}
+
+export function contextItemIcon(kind: ContextItem["kind"]): IconName {
+  if (kind === "repo") return "branch";
+  if (kind === "folder") return "folder";
+  if (kind === "file") return "file-document";
+  return "link";
+}
+
+export function emptyTimelineState(): ThreadTimelineState {
+  return {
+    loading: false,
+    loaded: false,
+    error: null,
+    sessionMissing: false,
+    messages: [],
+    todos: [],
+    activeStep: null,
+    pendingPermissions: [],
+    model: "",
+    updatedAt: 0,
+  };
+}
+
+export function emptyAutomationsState(): AutomationsState {
+  return {
+    loading: false,
+    loaded: false,
+    disabled: false,
+    disabledReason: null,
+    error: null,
+    items: [],
+  };
+}
+
+export function emptyProjectUsageState(): ProjectUsageState {
+  return {
+    loading: false,
+    loaded: false,
+    error: null,
+    usage: null,
+  };
+}
+
+export function resolveTargetPath(target: string, baseDir: string): string {
+  const trimmed = target.trim();
+  if (!trimmed) return "";
+  if (
+    trimmed.startsWith("http://") ||
+    trimmed.startsWith("https://") ||
+    trimmed.startsWith("/") ||
+    (trimmed.length >= 2 && trimmed[1] === ":") ||
+    trimmed.startsWith("\\\\")
+  ) {
+    return trimmed;
+  }
+  const cleanBase = baseDir.replace(/[\\/]+$/, "");
+  if (!cleanBase) return trimmed;
+  const sep = cleanBase.includes("\\") ? "\\" : "/";
+  const cleanTarget = trimmed.replace(/^[.\\/]+/, "");
+  return `${cleanBase}${sep}${cleanTarget}`;
+}

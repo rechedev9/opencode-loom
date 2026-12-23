@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type {
   ArtifactRecord,
+  ContextItem,
   MemoryEntry,
   ProjectRecord,
   ProjectSnapshot,
@@ -350,5 +351,48 @@ export class ProjectStore {
       state.projects[projectID] = updated;
       return updated;
     });
+  }
+
+  async addContextItem(projectID: string, item: ContextItem): Promise<ProjectRecord | undefined> {
+    return this.#mutate(
+      (state) => {
+        const project = state.projects[projectID];
+        if (!project) return undefined;
+        const remaining = project.contextItems.filter(
+          (existing) =>
+            existing.id !== item.id &&
+            !(existing.kind === item.kind && existing.target === item.target),
+        );
+        const updated: ProjectRecord = {
+          ...project,
+          contextItems: [...remaining, item],
+          updatedAt: Date.now(),
+        };
+        state.projects[projectID] = updated;
+        return updated;
+      },
+      (result) => result !== undefined,
+    );
+  }
+
+  async removeContextItem(projectID: string, itemID: string): Promise<ProjectRecord | undefined> {
+    return this.#mutate(
+      (state) => {
+        const project = state.projects[projectID];
+        if (!project) return undefined;
+        const nextItems = project.contextItems.filter((item) => item.id !== itemID);
+        if (nextItems.length === project.contextItems.length) {
+          return project;
+        }
+        const updated: ProjectRecord = {
+          ...project,
+          contextItems: nextItems,
+          updatedAt: Date.now(),
+        };
+        state.projects[projectID] = updated;
+        return updated;
+      },
+      (result) => result !== undefined,
+    );
   }
 }

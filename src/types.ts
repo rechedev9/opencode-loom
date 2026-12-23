@@ -6,10 +6,32 @@ export type ThreadStatus =
   | "idle"
   | "resolved";
 
+export type ModelTier = "fast" | "standard" | "heavy";
+
 export interface ModelSelection {
   readonly providerID: string;
   readonly modelID: string;
   readonly variant?: string;
+}
+
+export interface ProjectModelTiers {
+  readonly fast?: ModelSelection;
+  readonly standard?: ModelSelection;
+  readonly heavy?: ModelSelection;
+}
+
+export interface TokenCostSummary {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly costUsd: number;
+}
+
+export interface ProjectAutomationInfo {
+  readonly id: string;
+  readonly name: string;
+  readonly schedule: string;
+  readonly prompt: string;
+  readonly enabled: boolean;
 }
 
 export interface ThreadTimelineMessage {
@@ -84,6 +106,9 @@ export interface ThreadRecord {
   readonly prUrl?: string;
   readonly prNumber?: number;
   readonly model?: string;
+  readonly tier?: ModelTier;
+  readonly launchedByMessageID?: string;
+  readonly usage?: TokenCostSummary;
   readonly createdAt: number;
   readonly updatedAt: number;
   readonly lastReportedSummary?: string;
@@ -101,6 +126,8 @@ export interface ProjectRecord {
   readonly paused: boolean;
   readonly coordinatorModel?: ModelSelection;
   readonly threadModel?: ModelSelection;
+  readonly modelTiers?: ProjectModelTiers;
+  readonly allowCrossProjectMessaging?: boolean;
   readonly contextItems: readonly ContextItem[];
   readonly memory: readonly MemoryEntry[];
   readonly artifacts: readonly ArtifactRecord[];

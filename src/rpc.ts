@@ -84,6 +84,16 @@ export const ProjectsRpc = Rpc.define({
           paused: { type: "boolean" },
           coordinatorModel: { type: "string" },
           threadModel: { type: "string" },
+          modelTiers: {
+            type: "object",
+            properties: {
+              fast: { type: "string" },
+              standard: { type: "string" },
+              heavy: { type: "string" },
+            },
+            additionalProperties: false,
+          },
+          allowCrossProjectMessaging: { type: "boolean" },
         },
         required: ["projectID"],
         additionalProperties: false,
@@ -133,6 +143,7 @@ export const ProjectsRpc = Rpc.define({
           isolate: { type: "boolean" },
           branch: { type: "string" },
           model: { type: "string" },
+          tier: { type: "string", enum: ["fast", "standard", "heavy"] },
         },
         required: ["projectID", "title", "prompt"],
         additionalProperties: false,
@@ -501,6 +512,217 @@ export const ProjectsRpc = Rpc.define({
           required: ["projectID"],
           additionalProperties: false,
         },
+      },
+    },
+    getProjectUsage: {
+      input: {
+        type: "object",
+        properties: {
+          projectID: { type: "string" },
+        },
+        required: ["projectID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          projectID: { type: "string" },
+          totalInputTokens: { type: "number" },
+          totalOutputTokens: { type: "number" },
+          totalCostUsd: { type: "number" },
+          coordinator: {
+            type: "object",
+            properties: {
+              inputTokens: { type: "number" },
+              outputTokens: { type: "number" },
+              costUsd: { type: "number" },
+            },
+            required: ["inputTokens", "outputTokens", "costUsd"],
+            additionalProperties: false,
+          },
+          threads: {
+            type: "array",
+            items: {
+              type: "object",
+              properties: {
+                threadID: { type: "string" },
+                title: { type: "string" },
+                model: { anyOf: [{ type: "string" }, { type: "null" }] },
+                inputTokens: { type: "number" },
+                outputTokens: { type: "number" },
+                costUsd: { type: "number" },
+              },
+              required: ["threadID", "title", "model", "inputTokens", "outputTokens", "costUsd"],
+              additionalProperties: false,
+            },
+          },
+        },
+        required: [
+          "projectID",
+          "totalInputTokens",
+          "totalOutputTokens",
+          "totalCostUsd",
+          "coordinator",
+          "threads",
+        ],
+        additionalProperties: false,
+      },
+      errors: {
+        not_found: {
+          type: "object",
+          properties: { projectID: { type: "string" } },
+          required: ["projectID"],
+          additionalProperties: false,
+        },
+      },
+    },
+    addContextItem: {
+      input: {
+        type: "object",
+        properties: {
+          projectID: { type: "string" },
+          kind: { type: "string", enum: ["repo", "folder", "file", "url"] },
+          label: { type: "string" },
+          target: { type: "string" },
+        },
+        required: ["projectID", "kind", "label", "target"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          snapshot: anyObjectSchema,
+        },
+        required: ["snapshot"],
+        additionalProperties: false,
+      },
+      errors: {
+        not_found: {
+          type: "object",
+          properties: { projectID: { type: "string" } },
+          required: ["projectID"],
+          additionalProperties: false,
+        },
+        invalid_input: {
+          type: "object",
+          properties: { reason: { type: "string" } },
+          required: ["reason"],
+          additionalProperties: false,
+        },
+      },
+    },
+    removeContextItem: {
+      input: {
+        type: "object",
+        properties: {
+          projectID: { type: "string" },
+          itemID: { type: "string" },
+        },
+        required: ["projectID", "itemID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          snapshot: anyObjectSchema,
+        },
+        required: ["snapshot"],
+        additionalProperties: false,
+      },
+      errors: {
+        not_found: {
+          type: "object",
+          properties: { projectID: { type: "string" } },
+          required: ["projectID"],
+          additionalProperties: false,
+        },
+      },
+    },
+    listAutomations: {
+      input: {
+        type: "object",
+        properties: {
+          projectID: { type: "string" },
+        },
+        required: ["projectID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          automations: { type: "array", items: anyObjectSchema },
+          supported: { type: "boolean" },
+        },
+        required: ["automations", "supported"],
+        additionalProperties: false,
+      },
+      errors: {
+        not_found: {
+          type: "object",
+          properties: { projectID: { type: "string" } },
+          required: ["projectID"],
+          additionalProperties: false,
+        },
+      },
+    },
+    createAutomation: {
+      input: {
+        type: "object",
+        properties: {
+          projectID: { type: "string" },
+          name: { type: "string" },
+          prompt: { type: "string" },
+          schedule: { type: "string" },
+        },
+        required: ["projectID", "name", "prompt", "schedule"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          automation: anyObjectSchema,
+        },
+        required: ["automation"],
+        additionalProperties: false,
+      },
+      errors: {
+        not_found: {
+          type: "object",
+          properties: { projectID: { type: "string" } },
+          required: ["projectID"],
+          additionalProperties: false,
+        },
+        invalid_input: {
+          type: "object",
+          properties: { reason: { type: "string" } },
+          required: ["reason"],
+          additionalProperties: false,
+        },
+        unavailable: {
+          type: "object",
+          properties: { reason: { type: "string" } },
+          required: ["reason"],
+          additionalProperties: false,
+        },
+      },
+    },
+    deleteAutomation: {
+      input: {
+        type: "object",
+        properties: {
+          projectID: { type: "string" },
+          automationID: { type: "string" },
+        },
+        required: ["projectID", "automationID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          deleted: { type: "boolean" },
+        },
+        required: ["deleted"],
+        additionalProperties: false,
       },
     },
   },

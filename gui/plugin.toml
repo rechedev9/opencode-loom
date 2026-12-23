@@ -1,8 +1,8 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "opencode-projects"
 name = "OpenCode Projects"
-version = "0.1.0"
+version = "0.4.0"
 contract = "1.23"
 entry = "init.ts"
-description = "Project Coordinator chat with parallel worktree threads, shared memory, context, and artifacts."
+description = "Project Coordinator chat with parallel worktree threads, shared memory, context, diffs, automations, and artifacts."
 capabilities = ["server-rpc", "server-write"]

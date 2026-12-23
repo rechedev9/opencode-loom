@@ -95,7 +95,7 @@ test("buildCoordinatorContextBlock incluye goal, instrucciones, memoria, context
   assert.match(block, /## Linked Context/);
   assert.match(block, /- \[repo\] Repositorio principal: C:\\repos\\cliphub/);
   assert.match(block, /- \[url\] Guía de estilo: https:\/\/example\.com\/style/);
-  assert.match(block, /## Active & Recent Threads/);
+  assert.match(block, /## Active Threads/);
   assert.match(
     block,
     /^- \[ready_for_review\] Revisar exportación de tiempos \(threadID: thr_1, sessionID: ses_worker_1 \| branch: thread\/export-times \| PR: https:\/\/github\.com\/rechedev9\/cliphub\/pull\/767\) — PR lista para revisión$/m,
@@ -125,6 +125,17 @@ test("buildCoordinatorContextBlock corta a un máximo de 30 hilos", () => {
 
   const threadLines = block.split("\n").filter((line) => line.startsWith("- ["));
   assert.equal(threadLines.length, 30);
+});
+
+test("buildCoordinatorContextBlock omite hilos resolved del contexto", () => {
+  const project = makeProject();
+  const threads: ThreadRecord[] = [
+    makeThread({ id: "thr_active", title: "Hilo activo", status: "working" }),
+    makeThread({ id: "thr_done", title: "Hilo ya resuelto", status: "resolved" }),
+  ];
+  const block = buildCoordinatorContextBlock(project, threads);
+  assert.match(block, /Hilo activo/);
+  assert.doesNotMatch(block, /Hilo ya resuelto/);
 });
 
 test("buildWorkerContextBlock prefiere worktreeDirectory e incluye instrucciones y memoria", () => {

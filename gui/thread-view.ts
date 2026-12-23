@@ -1138,15 +1138,17 @@ export function renderThreadDetail(
                   fill: prFill,
                   border: "border-weak",
                   borderWidth: 1,
-                  hover: thread.prUrl ? "surface-hover" : undefined,
+                  ...(thread.prUrl ? { hover: "surface-hover" } : {}),
                   cursor: thread.prUrl ? "pointer" : "default",
                   help: prHelpText,
-                  onPress: thread.prUrl
-                    ? view.Handler(() => {
-                        const url = thread.prUrl;
-                        if (url) Links.Open({ href: url, sessionId });
-                      })
-                    : undefined,
+                  ...(thread.prUrl
+                    ? {
+                        onPress: view.Handler(() => {
+                          const url = thread.prUrl;
+                          if (url) Links.Open({ href: url, sessionId });
+                        }),
+                      }
+                    : {}),
                 },
                 [
                   ui.icon(
@@ -1399,12 +1401,12 @@ export function renderThreadsList(
   }
 
   for (const group of GROUP_ORDER) {
+    if (group.status === "resolved") continue;
     const items = filteredThreads.filter((t) => t.status === group.status);
     if (items.length === 0) continue;
 
     const isOpen = app.openGroups[group.status] ?? group.defaultOpen;
     const isIdleGroup = group.status === "idle";
-    const isResolvedGroup = group.status === "resolved";
     const groupExpandKey = `${snap.project.id}:${group.status}`;
     const isGroupExpanded = expandedGroups.has(groupExpandKey);
     const visibleItems =
@@ -1420,18 +1422,7 @@ export function renderThreadsList(
           help: "Archivar los hilos inactivos como resueltos",
           onPress: view.Handler(() => app.handleCleanupIdle(snap.project.id, sessionId)),
         })
-      : isResolvedGroup
-        ? ui.button({
-            text: cleaningMode === "resolved" ? "Borrando..." : "Borrar resueltos",
-            size: "small",
-            variant: "ghost-muted",
-            disabled: cleaningMode !== null,
-            help: "Eliminar hilos resueltos y sus sesiones",
-            onPress: view.Handler(() =>
-              app.handleDeleteResolved(snap.project.id, items.length, sessionId),
-            ),
-          })
-        : null;
+      : null;
 
     nodes.push(
       ui.col({ key: `group-${group.status}`, w: "full", gap: 2 }, [

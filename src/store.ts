@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { stripUndefinedJson } from "./rpc-sanitize.ts";
 import type {
   ArtifactRecord,
   ContextItem,
@@ -18,6 +19,23 @@ interface StoreFile {
   threads: Record<string, ThreadRecord>;
 }
 
+interface FileStamp {
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly birthtimeNs: bigint;
+  readonly ino: bigint;
+  readonly size: bigint;
+}
+
+interface IndexedState {
+  readonly state: StoreFile;
+  readonly sortedProjects: readonly ProjectRecord[];
+  readonly sortedThreads: readonly ThreadRecord[];
+  readonly sessionToThreadID: ReadonlyMap<string, string>;
+  readonly sessionToCoordinatorProjectID: ReadonlyMap<string, string>;
+  readonly threadsByProjectID: ReadonlyMap<string, readonly ThreadRecord[]>;
+}
+
 const DEFAULT_STATE_PATH = path.join(os.homedir(), ".config", "opencode", "opencode-projects-state.json");
 const writeChainsByPath = new Map<string, Promise<void>>();
 const writeEpochByPath = new Map<string, number>();
@@ -29,6 +47,70 @@ function normalizeStoreKey(filePath: string): string {
 
 function emptyState(): StoreFile {
   return { version: 1, projects: {}, threads: {} };
+}
+
+function sameFileStamp(a: FileStamp | undefined, b: FileStamp | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  return (
+    a.mtimeNs === b.mtimeNs &&
+    a.ctimeNs === b.ctimeNs &&
+    a.birthtimeNs === b.birthtimeNs &&
+    a.ino === b.ino &&
+    a.size === b.size
+  );
+}
+
+function compareId(a: string, b: string): number {
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function buildIndexedState(state: StoreFile): IndexedState {
+  const sessionToThreadID = new Map<string, string>();
+  const sessionToCoordinatorProjectID = new Map<string, string>();
+  const threadsByProjectID = new Map<string, ThreadRecord[]>();
+
+  const sortedProjects = Object.values(state.projects).sort((a, b) => {
+    if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+    if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
+    return compareId(a.id, b.id);
+  });
+
+  for (const project of sortedProjects) {
+    if (
+      project.coordinatorSessionID &&
+      !sessionToCoordinatorProjectID.has(project.coordinatorSessionID)
+    ) {
+      sessionToCoordinatorProjectID.set(project.coordinatorSessionID, project.id);
+    }
+  }
+
+  const sortedThreads = Object.values(state.threads).sort((a, b) => {
+    if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt;
+    return compareId(a.id, b.id);
+  });
+
+  for (const thread of sortedThreads) {
+    if (thread.sessionID && !sessionToThreadID.has(thread.sessionID)) {
+      sessionToThreadID.set(thread.sessionID, thread.id);
+    }
+    const list = threadsByProjectID.get(thread.projectID);
+    if (list) {
+      list.push(thread);
+    } else {
+      threadsByProjectID.set(thread.projectID, [thread]);
+    }
+  }
+
+  return {
+    state,
+    sortedProjects,
+    sortedThreads,
+    sessionToThreadID,
+    sessionToCoordinatorProjectID,
+    threadsByProjectID,
+  };
 }
 
 function isRecordOf<T>(value: unknown): value is Record<string, T> {
@@ -49,12 +131,18 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-async function statWithRetry(filePath: string): Promise<{ mtimeMs: number; size: number }> {
+async function statWithRetry(filePath: string): Promise<FileStamp> {
   let attempt = 0;
   while (true) {
     try {
-      const stat = await fs.stat(filePath);
-      return { mtimeMs: stat.mtimeMs, size: stat.size };
+      const stat = await fs.stat(filePath, { bigint: true });
+      return {
+        mtimeNs: stat.mtimeNs,
+        ctimeNs: stat.ctimeNs,
+        birthtimeNs: stat.birthtimeNs,
+        ino: stat.ino,
+        size: stat.size,
+      };
     } catch (error) {
       if (isRetryableFsLockError(error) && attempt < 6) {
         attempt += 1;
@@ -103,15 +191,9 @@ async function renameWithRetry(src: string, dest: string): Promise<void> {
 export class ProjectStore {
   readonly #filePath: string;
   readonly #chainKey: string;
-  #cache: StoreFile | undefined = undefined;
-  #cachedMtimeMs = -1;
-  #cachedSize = -1;
+  #cache: IndexedState | undefined = undefined;
+  #cachedStamp: FileStamp | "enoent" | undefined = undefined;
   #cachedEpoch = -1;
-  #sortedProjects: ProjectRecord[] = [];
-  #sortedThreads: ThreadRecord[] = [];
-  #sessionToThreadID = new Map<string, string>();
-  #sessionToCoordinatorProjectID = new Map<string, string>();
-  #threadsByProjectID = new Map<string, ThreadRecord[]>();
 
   constructor(filePath: string = DEFAULT_STATE_PATH) {
     this.#filePath = filePath;
@@ -124,87 +206,52 @@ export class ProjectStore {
 
   #invalidateCache(): void {
     this.#cache = undefined;
-    this.#cachedMtimeMs = -1;
-    this.#cachedSize = -1;
+    this.#cachedStamp = undefined;
     this.#cachedEpoch = -1;
-    this.#sortedProjects = [];
-    this.#sortedThreads = [];
-    this.#sessionToThreadID.clear();
-    this.#sessionToCoordinatorProjectID.clear();
-    this.#threadsByProjectID.clear();
   }
 
-  #setCache(state: StoreFile, mtimeMs: number, size: number, epoch: number): void {
-    this.#cache = state;
-    this.#cachedMtimeMs = mtimeMs;
-    this.#cachedSize = size;
+  #setCache(indexed: IndexedState, stamp: FileStamp | "enoent", epoch: number): void {
+    this.#cache = indexed;
+    this.#cachedStamp = stamp;
     this.#cachedEpoch = epoch;
-    this.#rebuildIndexes(state);
   }
 
-  #rebuildIndexes(state: StoreFile): void {
-    this.#sessionToThreadID.clear();
-    this.#sessionToCoordinatorProjectID.clear();
-    this.#threadsByProjectID.clear();
-
-    const projects = Object.values(state.projects).sort((a, b) => {
-      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-      return b.updatedAt - a.updatedAt;
-    });
-    this.#sortedProjects = projects;
-
-    for (const project of projects) {
-      if (
-        project.coordinatorSessionID &&
-        !this.#sessionToCoordinatorProjectID.has(project.coordinatorSessionID)
-      ) {
-        this.#sessionToCoordinatorProjectID.set(project.coordinatorSessionID, project.id);
-      }
-    }
-
-    const threads = Object.values(state.threads).sort((a, b) => b.updatedAt - a.updatedAt);
-    this.#sortedThreads = threads;
-
-    for (const thread of threads) {
-      if (thread.sessionID && !this.#sessionToThreadID.has(thread.sessionID)) {
-        this.#sessionToThreadID.set(thread.sessionID, thread.id);
-      }
-      const list = this.#threadsByProjectID.get(thread.projectID);
-      if (list) {
-        list.push(thread);
-      } else {
-        this.#threadsByProjectID.set(thread.projectID, [thread]);
-      }
-    }
-  }
-
-  async #readState(): Promise<StoreFile> {
+  async #readState(): Promise<IndexedState> {
     const currentEpoch = writeEpochByPath.get(this.#chainKey) ?? 0;
-    let stat: { mtimeMs: number; size: number };
+    let statBefore: FileStamp;
     try {
-      stat = await statWithRetry(this.#filePath);
+      statBefore = await statWithRetry(this.#filePath);
     } catch (error) {
       if (isEnoentError(error)) {
         if (
           this.#cache !== undefined &&
-          this.#cachedMtimeMs === -1 &&
-          this.#cachedSize === -1 &&
+          this.#cachedStamp === "enoent" &&
           this.#cachedEpoch === currentEpoch
         ) {
           return this.#cache;
         }
-        const empty = emptyState();
-        this.#setCache(empty, -1, -1, currentEpoch);
+        const empty = buildIndexedState(emptyState());
+        const epochAfter = writeEpochByPath.get(this.#chainKey) ?? 0;
+        if (epochAfter === currentEpoch) {
+          this.#setCache(empty, "enoent", currentEpoch);
+          return empty;
+        }
+        if (this.#cache !== undefined && this.#cachedEpoch === epochAfter) {
+          return this.#cache;
+        }
         return empty;
       }
-      this.#invalidateCache();
+      if ((writeEpochByPath.get(this.#chainKey) ?? 0) === currentEpoch) {
+        this.#invalidateCache();
+      }
       throw error;
     }
 
     if (
       this.#cache !== undefined &&
-      this.#cachedMtimeMs === stat.mtimeMs &&
-      this.#cachedSize === stat.size &&
+      this.#cachedStamp !== undefined &&
+      this.#cachedStamp !== "enoent" &&
+      sameFileStamp(this.#cachedStamp, statBefore) &&
       this.#cachedEpoch === currentEpoch
     ) {
       return this.#cache;
@@ -215,11 +262,20 @@ export class ProjectStore {
       raw = await readFileWithRetry(this.#filePath);
     } catch (error) {
       if (isEnoentError(error)) {
-        const empty = emptyState();
-        this.#setCache(empty, -1, -1, writeEpochByPath.get(this.#chainKey) ?? 0);
+        const empty = buildIndexedState(emptyState());
+        const epochAfter = writeEpochByPath.get(this.#chainKey) ?? 0;
+        if (epochAfter === currentEpoch) {
+          this.#setCache(empty, "enoent", currentEpoch);
+          return empty;
+        }
+        if (this.#cache !== undefined && this.#cachedEpoch === epochAfter) {
+          return this.#cache;
+        }
         return empty;
       }
-      this.#invalidateCache();
+      if ((writeEpochByPath.get(this.#chainKey) ?? 0) === currentEpoch) {
+        this.#invalidateCache();
+      }
       throw error;
     }
 
@@ -227,42 +283,75 @@ export class ProjectStore {
     try {
       parsed = JSON.parse(raw);
     } catch (error) {
-      this.#invalidateCache();
+      if ((writeEpochByPath.get(this.#chainKey) ?? 0) === currentEpoch) {
+        this.#invalidateCache();
+      }
       throw error;
     }
 
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      this.#invalidateCache();
+      if ((writeEpochByPath.get(this.#chainKey) ?? 0) === currentEpoch) {
+        this.#invalidateCache();
+      }
       throw new Error(`Invalid project store state in ${this.#filePath}: expected JSON object`);
     }
     const projectsRaw = Reflect.get(parsed, "projects");
     const threadsRaw = Reflect.get(parsed, "threads");
     if (projectsRaw !== undefined && !isRecordOf<ProjectRecord>(projectsRaw)) {
-      this.#invalidateCache();
+      if ((writeEpochByPath.get(this.#chainKey) ?? 0) === currentEpoch) {
+        this.#invalidateCache();
+      }
       throw new Error(`Invalid project store state in ${this.#filePath}: "projects" must be an object`);
     }
     if (threadsRaw !== undefined && !isRecordOf<ThreadRecord>(threadsRaw)) {
-      this.#invalidateCache();
+      if ((writeEpochByPath.get(this.#chainKey) ?? 0) === currentEpoch) {
+        this.#invalidateCache();
+      }
       throw new Error(`Invalid project store state in ${this.#filePath}: "threads" must be an object`);
     }
+
+    const projects: Record<string, ProjectRecord> = isRecordOf<ProjectRecord>(projectsRaw)
+      ? stripUndefinedJson(projectsRaw)
+      : {};
+    const threads: Record<string, ThreadRecord> = isRecordOf<ThreadRecord>(threadsRaw)
+      ? stripUndefinedJson(threadsRaw)
+      : {};
     const state: StoreFile = {
       version: 1,
-      projects: isRecordOf<ProjectRecord>(projectsRaw) ? projectsRaw : {},
-      threads: isRecordOf<ThreadRecord>(threadsRaw) ? threadsRaw : {},
+      projects,
+      threads,
     };
+    const indexed = buildIndexedState(state);
+
+    let statAfter: FileStamp | undefined;
+    try {
+      statAfter = await statWithRetry(this.#filePath);
+    } catch {
+      statAfter = undefined;
+    }
 
     const epochAfterRead = writeEpochByPath.get(this.#chainKey) ?? 0;
-    if (epochAfterRead === currentEpoch) {
-      this.#setCache(state, stat.mtimeMs, stat.size, currentEpoch);
-    } else {
-      this.#setCache(state, -1, -1, -1);
+    if (
+      epochAfterRead === currentEpoch &&
+      statAfter !== undefined &&
+      sameFileStamp(statBefore, statAfter)
+    ) {
+      this.#setCache(indexed, statAfter, currentEpoch);
+      return indexed;
     }
-    return state;
+    if (this.#cache !== undefined && this.#cachedEpoch === epochAfterRead) {
+      return this.#cache;
+    }
+    if (this.#cachedEpoch < epochAfterRead) {
+      this.#invalidateCache();
+    }
+    return indexed;
   }
 
   async #mutate<T>(fn: (state: StoreFile) => T, shouldWrite?: (result: T) => boolean): Promise<T> {
     const run = async (): Promise<T> => {
-      const current = await this.#readState();
+      const currentIndexed = await this.#readState();
+      const current = currentIndexed.state;
       const draft: StoreFile = {
         version: 1,
         projects: { ...current.projects },
@@ -270,6 +359,17 @@ export class ProjectStore {
       };
       const result = fn(draft);
       if (!shouldWrite || shouldWrite(result)) {
+        for (const [id, project] of Object.entries(draft.projects)) {
+          if (project !== current.projects[id]) {
+            draft.projects[id] = stripUndefinedJson(project);
+          }
+        }
+        for (const [id, thread] of Object.entries(draft.threads)) {
+          if (thread !== current.threads[id]) {
+            draft.threads[id] = stripUndefinedJson(thread);
+          }
+        }
+
         await fs.mkdir(path.dirname(this.#filePath), { recursive: true });
         const tmp = `${this.#filePath}.${crypto.randomBytes(4).toString("hex")}.tmp`;
         await fs.writeFile(tmp, JSON.stringify(draft, null, 2), "utf8");
@@ -279,9 +379,13 @@ export class ProjectStore {
         writeEpochByPath.set(this.#chainKey, nextEpoch);
         try {
           const stat = await statWithRetry(this.#filePath);
-          this.#setCache(draft, stat.mtimeMs, stat.size, nextEpoch);
+          if ((writeEpochByPath.get(this.#chainKey) ?? 0) === nextEpoch) {
+            this.#setCache(buildIndexedState(draft), stat, nextEpoch);
+          }
         } catch {
-          this.#invalidateCache();
+          if (this.#cachedEpoch <= nextEpoch) {
+            this.#invalidateCache();
+          }
         }
       }
       return result;
@@ -303,13 +407,14 @@ export class ProjectStore {
   }
 
   async listProjects(): Promise<ProjectRecord[]> {
-    await this.#readState();
-    return [...this.#sortedProjects];
+    const indexed = await this.#readState();
+    return indexed.sortedProjects.map((project) => stripUndefinedJson(project));
   }
 
   async getProject(projectID: string): Promise<ProjectRecord | undefined> {
-    const state = await this.#readState();
-    return state.projects[projectID];
+    const indexed = await this.#readState();
+    const project = indexed.state.projects[projectID];
+    return project ? stripUndefinedJson(project) : undefined;
   }
 
   async saveProject(project: ProjectRecord): Promise<void> {
@@ -326,60 +431,76 @@ export class ProjectStore {
       (state) => {
         const current = state.projects[projectID];
         if (!current) return undefined;
-        const next = updater(current);
+        const next = updater(stripUndefinedJson(current));
         if (!next) return undefined;
-        state.projects[projectID] = next;
-        return next;
+        const clean = stripUndefinedJson(next);
+        state.projects[projectID] = clean;
+        return clean;
       },
       (result) => result !== undefined,
     );
   }
 
   async deleteProject(projectID: string): Promise<void> {
-    await this.#mutate((state) => {
-      delete state.projects[projectID];
-      for (const [id, thread] of Object.entries(state.threads)) {
-        if (thread.projectID === projectID) {
-          delete state.threads[id];
+    await this.#mutate(
+      (state) => {
+        let changed = false;
+        if (projectID in state.projects) {
+          delete state.projects[projectID];
+          changed = true;
         }
-      }
-    });
+        for (const [id, thread] of Object.entries(state.threads)) {
+          if (thread.projectID === projectID) {
+            delete state.threads[id];
+            changed = true;
+          }
+        }
+        return changed;
+      },
+      (changed) => changed,
+    );
   }
 
   async listAllThreads(): Promise<ThreadRecord[]> {
-    await this.#readState();
-    return [...this.#sortedThreads];
+    const indexed = await this.#readState();
+    return indexed.sortedThreads.map((thread) => stripUndefinedJson(thread));
   }
 
   async listThreads(projectID: string): Promise<ThreadRecord[]> {
-    await this.#readState();
-    return [...(this.#threadsByProjectID.get(projectID) ?? [])];
+    const indexed = await this.#readState();
+    const threads = indexed.threadsByProjectID.get(projectID);
+    return threads ? threads.map((thread) => stripUndefinedJson(thread)) : [];
   }
 
   async getThread(threadID: string): Promise<ThreadRecord | undefined> {
-    const state = await this.#readState();
-    return state.threads[threadID];
+    const indexed = await this.#readState();
+    const thread = indexed.state.threads[threadID];
+    return thread ? stripUndefinedJson(thread) : undefined;
   }
 
   async findThreadBySession(sessionID: string): Promise<ThreadRecord | undefined> {
     if (!sessionID) return undefined;
-    const state = await this.#readState();
-    const threadID = this.#sessionToThreadID.get(sessionID);
-    return threadID ? state.threads[threadID] : undefined;
+    const indexed = await this.#readState();
+    const threadID = indexed.sessionToThreadID.get(sessionID);
+    if (!threadID) return undefined;
+    const thread = indexed.state.threads[threadID];
+    return thread ? stripUndefinedJson(thread) : undefined;
   }
 
   async findProjectBySession(sessionID: string): Promise<ProjectRecord | undefined> {
     if (!sessionID) return undefined;
-    const state = await this.#readState();
-    const coordinatorProjectID = this.#sessionToCoordinatorProjectID.get(sessionID);
+    const indexed = await this.#readState();
+    const coordinatorProjectID = indexed.sessionToCoordinatorProjectID.get(sessionID);
     if (coordinatorProjectID) {
-      return state.projects[coordinatorProjectID];
+      const coordinatorProject = indexed.state.projects[coordinatorProjectID];
+      return coordinatorProject ? stripUndefinedJson(coordinatorProject) : undefined;
     }
-    const threadID = this.#sessionToThreadID.get(sessionID);
+    const threadID = indexed.sessionToThreadID.get(sessionID);
     if (!threadID) return undefined;
-    const thread = state.threads[threadID];
+    const thread = indexed.state.threads[threadID];
     if (!thread) return undefined;
-    return state.projects[thread.projectID];
+    const project = indexed.state.projects[thread.projectID];
+    return project ? stripUndefinedJson(project) : undefined;
   }
 
   async saveThread(thread: ThreadRecord): Promise<void> {
@@ -396,10 +517,11 @@ export class ProjectStore {
       (state) => {
         const current = state.threads[threadID];
         if (!current) return undefined;
-        const next = updater(current);
+        const next = updater(stripUndefinedJson(current));
         if (!next) return undefined;
-        state.threads[threadID] = next;
-        return next;
+        const clean = stripUndefinedJson(next);
+        state.threads[threadID] = clean;
+        return clean;
       },
       (result) => result !== undefined,
     );
@@ -424,17 +546,19 @@ export class ProjectStore {
   }
 
   async getSnapshot(projectID: string): Promise<ProjectSnapshot | undefined> {
-    const state = await this.#readState();
-    const project = state.projects[projectID];
+    const indexed = await this.#readState();
+    const project = indexed.state.projects[projectID];
     if (!project) return undefined;
-    const threads = [...(this.#threadsByProjectID.get(projectID) ?? [])];
-    return { project, threads };
+    const threads = (indexed.threadsByProjectID.get(projectID) ?? []).map((thread) =>
+      stripUndefinedJson(thread),
+    );
+    return { project: stripUndefinedJson(project), threads };
   }
 
   async listSummaries(): Promise<ProjectSummary[]> {
-    await this.#readState();
-    return this.#sortedProjects.map((project) => {
-      const mine = this.#threadsByProjectID.get(project.id) ?? [];
+    const indexed = await this.#readState();
+    return indexed.sortedProjects.map((project) => {
+      const mine = indexed.threadsByProjectID.get(project.id) ?? [];
       let waitingCount = 0;
       let workingCount = 0;
       let reviewCount = 0;
@@ -461,47 +585,56 @@ export class ProjectStore {
   }
 
   async upsertMemory(projectID: string, entry: MemoryEntry): Promise<ProjectRecord | undefined> {
-    return this.#mutate((state) => {
-      const project = state.projects[projectID];
-      if (!project) return undefined;
-      const remaining = project.memory.filter((item) => item.key !== entry.key);
-      const updated: ProjectRecord = {
-        ...project,
-        memory: [...remaining, entry].sort((a, b) => a.key.localeCompare(b.key)),
-        updatedAt: Date.now(),
-      };
-      state.projects[projectID] = updated;
-      return updated;
-    });
+    return this.#mutate(
+      (state) => {
+        const project = state.projects[projectID];
+        if (!project) return undefined;
+        const remaining = project.memory.filter((item) => item.key !== entry.key);
+        const updated: ProjectRecord = stripUndefinedJson({
+          ...project,
+          memory: [...remaining, entry].sort((a, b) => a.key.localeCompare(b.key)),
+          updatedAt: Date.now(),
+        });
+        state.projects[projectID] = updated;
+        return updated;
+      },
+      (result) => result !== undefined,
+    );
   }
 
   async removeMemory(projectID: string, key: string): Promise<ProjectRecord | undefined> {
-    return this.#mutate((state) => {
-      const project = state.projects[projectID];
-      if (!project) return undefined;
-      const updated: ProjectRecord = {
-        ...project,
-        memory: project.memory.filter((item) => item.key !== key),
-        updatedAt: Date.now(),
-      };
-      state.projects[projectID] = updated;
-      return updated;
-    });
+    return this.#mutate(
+      (state) => {
+        const project = state.projects[projectID];
+        if (!project) return undefined;
+        const updated: ProjectRecord = stripUndefinedJson({
+          ...project,
+          memory: project.memory.filter((item) => item.key !== key),
+          updatedAt: Date.now(),
+        });
+        state.projects[projectID] = updated;
+        return updated;
+      },
+      (result) => result !== undefined,
+    );
   }
 
   async addArtifact(projectID: string, artifact: ArtifactRecord): Promise<ProjectRecord | undefined> {
-    return this.#mutate((state) => {
-      const project = state.projects[projectID];
-      if (!project) return undefined;
-      const remaining = project.artifacts.filter((item) => item.id !== artifact.id);
-      const updated: ProjectRecord = {
-        ...project,
-        artifacts: [artifact, ...remaining],
-        updatedAt: Date.now(),
-      };
-      state.projects[projectID] = updated;
-      return updated;
-    });
+    return this.#mutate(
+      (state) => {
+        const project = state.projects[projectID];
+        if (!project) return undefined;
+        const remaining = project.artifacts.filter((item) => item.id !== artifact.id);
+        const updated: ProjectRecord = stripUndefinedJson({
+          ...project,
+          artifacts: [artifact, ...remaining],
+          updatedAt: Date.now(),
+        });
+        state.projects[projectID] = updated;
+        return updated;
+      },
+      (result) => result !== undefined,
+    );
   }
 
   async addContextItem(projectID: string, item: ContextItem): Promise<ProjectRecord | undefined> {
@@ -514,11 +647,11 @@ export class ProjectStore {
             existing.id !== item.id &&
             !(existing.kind === item.kind && existing.target === item.target),
         );
-        const updated: ProjectRecord = {
+        const updated: ProjectRecord = stripUndefinedJson({
           ...project,
           contextItems: [...remaining, item],
           updatedAt: Date.now(),
-        };
+        });
         state.projects[projectID] = updated;
         return updated;
       },
@@ -527,23 +660,24 @@ export class ProjectStore {
   }
 
   async removeContextItem(projectID: string, itemID: string): Promise<ProjectRecord | undefined> {
-    return this.#mutate(
+    const outcome = await this.#mutate(
       (state) => {
         const project = state.projects[projectID];
         if (!project) return undefined;
         const nextItems = project.contextItems.filter((item) => item.id !== itemID);
         if (nextItems.length === project.contextItems.length) {
-          return project;
+          return { project: stripUndefinedJson(project), changed: false };
         }
-        const updated: ProjectRecord = {
+        const updated: ProjectRecord = stripUndefinedJson({
           ...project,
           contextItems: nextItems,
           updatedAt: Date.now(),
-        };
+        });
         state.projects[projectID] = updated;
-        return updated;
+        return { project: updated, changed: true };
       },
-      (result) => result !== undefined,
+      (result) => result !== undefined && result.changed,
     );
+    return outcome?.project;
   }
 }

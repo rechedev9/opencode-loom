@@ -1,6 +1,13 @@
 import { redactSensitiveText } from "./security.ts";
 import type { ProjectRecord, ThreadRecord } from "./types.ts";
 
+function formatSafeIsoDate(timestamp: number): string | undefined {
+  if (!Number.isFinite(timestamp)) return undefined;
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return undefined;
+  return date.toISOString();
+}
+
 function formatThreadLine(thread: ThreadRecord): string {
   const details: string[] = [];
   if (thread.subtitle.trim()) {
@@ -13,7 +20,10 @@ function formatThreadLine(thread: ThreadRecord): string {
     details.push(`Recordatorio: ${thread.snoozeNote.trim()}`);
   }
   if (thread.status === "snoozed" && thread.snoozedUntil !== undefined) {
-    details.push(`Despierta: ${new Date(thread.snoozedUntil).toISOString()}`);
+    const wakeIso = formatSafeIsoDate(thread.snoozedUntil);
+    if (wakeIso) {
+      details.push(`Despierta: ${wakeIso}`);
+    }
   }
   if (thread.dependsOn && thread.dependsOn.length > 0) {
     details.push(`Depende de: ${thread.dependsOn.join(", ")}`);
@@ -57,12 +67,13 @@ export function buildProjectHandoffMarkdown(
   threads: readonly ThreadRecord[],
   now: number = Date.now(),
 ): string {
+  const generatedIso = formatSafeIsoDate(now) ?? new Date().toISOString();
   const lines: string[] = [
     `# HANDOFF: ${project.name}`,
     "",
     `- **Project ID:** \`${project.id}\``,
     `- **Directorio:** \`${project.directory}\``,
-    `- **Generado:** ${new Date(now).toISOString()}`,
+    `- **Generado:** ${generatedIso}`,
     "",
     "## Objetivo",
     project.goal.trim() || "_Sin objetivo definido._",

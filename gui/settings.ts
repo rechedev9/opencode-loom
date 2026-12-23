@@ -92,7 +92,7 @@ export function registerProjectSettingsDialog(
               ui.dialogHeader({
                 title: "Ajustes del proyecto",
                 description: snap.project.directory,
-                badge: settingsPaused ? "Pausado" : undefined,
+                ...(settingsPaused ? { badge: "Pausado" } : {}),
               }),
               ui.divider(),
             ]),

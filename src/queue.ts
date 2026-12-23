@@ -36,8 +36,10 @@ export function normalizeRepoFilePath(filePath: string, baseDir?: string): strin
     trimmed.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith("\\\\");
   if (!isAbsolute && baseDir && baseDir.trim()) {
     const base = baseDir.trim();
-    const win = isWindowsPath(base) || isWindowsPath(trimmed);
-    const resolved = win ? path.win32.resolve(base, trimmed) : path.posix.resolve(base, trimmed);
+    const win = isWindowsPath(base);
+    const resolved = win
+      ? path.win32.resolve(base, trimmed)
+      : path.posix.resolve(base, trimmed.replace(/\\/g, "/"));
     return normalizeAnyPath(resolved);
   }
   return normalizeAnyPath(trimmed);
@@ -101,7 +103,7 @@ export function pickRunnableQueuedThreads(
   const maxConcurrent =
     project.maxConcurrentThreads !== undefined &&
     Number.isFinite(project.maxConcurrentThreads) &&
-    project.maxConcurrentThreads > 0
+    project.maxConcurrentThreads >= 1
       ? Math.floor(project.maxConcurrentThreads)
       : undefined;
 
@@ -200,9 +202,9 @@ export function findFileCollision(
   siblingThreads: readonly ThreadRecord[],
 ): ThreadRecord | undefined {
   const targetEffectiveDir = normalizeAnyPath(
-    targetThread.worktreeDirectory ?? targetThread.directory,
+    targetThread.worktreeDirectory?.trim() || targetThread.directory,
   );
-  const targetFile = normalizeAnyPath(normalizedFilePath);
+  const targetFile = normalizeRepoFilePath(normalizedFilePath, targetEffectiveDir);
   if (!targetEffectiveDir || !targetFile) {
     return undefined;
   }
@@ -210,10 +212,16 @@ export function findFileCollision(
   for (const other of siblingThreads) {
     if (other.id === targetThread.id) continue;
     if (other.status !== "working") continue;
-    const otherEffectiveDir = normalizeAnyPath(other.worktreeDirectory ?? other.directory);
+    const otherEffectiveDir = normalizeAnyPath(
+      other.worktreeDirectory?.trim() || other.directory,
+    );
     if (otherEffectiveDir !== targetEffectiveDir) continue;
     const touched = other.touchedFiles ?? [];
-    if (touched.some((entry) => normalizeAnyPath(entry) === targetFile)) {
+    if (
+      touched.some(
+        (entry) => normalizeRepoFilePath(entry, otherEffectiveDir) === targetFile,
+      )
+    ) {
       return other;
     }
   }

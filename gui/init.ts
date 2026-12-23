@@ -536,6 +536,9 @@ export default plugin.defineWindow((ctx) => {
             applyThreadSnapshotUpdate(threadID, threadObj);
           }
 
+          const prevPermKey = current.pendingPermissions.map((p) => p.requestID).join(",");
+          const nextPermKey = payloadPerms.map((p) => p.requestID).join(",");
+
           timelinesByThread.set(threadID, {
             loading: false,
             loaded: true,
@@ -551,6 +554,9 @@ export default plugin.defineWindow((ctx) => {
             activeToolLabel: undefined,
             streamingStartedAt: undefined,
           });
+          if (prevPermKey !== nextPermKey) {
+            firePanel();
+          }
         }
       } catch (err) {
         const current = timelinesByThread.get(threadID) ?? emptyTimelineState();
@@ -1005,16 +1011,10 @@ export default plugin.defineWindow((ctx) => {
     firePanel();
     task.spawn(async () => {
       try {
-        let res = await Server.RpcAsync<unknown>("projects", "removeContextItem", {
+        const res = await Server.RpcAsync<unknown>("projects", "removeContextItem", {
           projectID,
           itemID: itemId,
         });
-        if (!res.ok && res.status === 400) {
-          res = await Server.RpcAsync<unknown>("projects", "removeContextItem", {
-            projectID,
-            id: itemId,
-          });
-        }
         if (!res.ok) {
           Toast.Show({
             title: res.error ?? "No se pudo quitar el elemento de contexto",
@@ -1188,16 +1188,10 @@ export default plugin.defineWindow((ctx) => {
       deletingAutomationId = automationId;
       firePanel();
       try {
-        let res = await Server.RpcAsync<unknown>("projects", "deleteAutomation", {
+        const res = await Server.RpcAsync<unknown>("projects", "deleteAutomation", {
           projectID,
           automationID: automationId,
         });
-        if (!res.ok && res.status === 400) {
-          res = await Server.RpcAsync<unknown>("projects", "deleteAutomation", {
-            projectID,
-            id: automationId,
-          });
-        }
         if (!res.ok) {
           Toast.Show({
             title: res.error ?? "No se pudo eliminar la automatización",
@@ -1320,35 +1314,70 @@ export default plugin.defineWindow((ctx) => {
   function handleDeleteThread(thread: ThreadRecord, sessionId: string): void {
     if (deletingThreadId === thread.id) return;
     task.spawn(async () => {
-      const confirmed = await Dialog.ConfirmAsync({
-        title: "Borrar hilo",
-        body: `Se eliminará "${thread.title}" y su sesión asociada. Esta acción no se puede deshacer.`,
-        confirmLabel: "Borrar hilo",
-        cancelLabel: "Cancelar",
-        destructive: true,
-      });
+      const snap = snapshotsByProject.get(thread.projectID);
+      const otherResolvedCount = snap
+        ? snap.threads.filter((item) => item.id !== thread.id && item.status === "resolved").length
+        : 0;
+      const canDeleteIndividually = otherResolvedCount === 0;
+
+      const confirmed = await Dialog.ConfirmAsync(
+        canDeleteIndividually
+          ? {
+              title: "Borrar hilo",
+              body: `Se eliminará "${thread.title}" y su sesión asociada. Esta acción no se puede deshacer.`,
+              confirmLabel: "Borrar hilo",
+              cancelLabel: "Cancelar",
+              destructive: true,
+            }
+          : {
+              title: "Archivar hilo como resuelto",
+              body: `Hay otros ${otherResolvedCount} hilos resueltos en el proyecto. "${thread.title}" se marcará como resuelto para no borrar los demás; luego podrás eliminar todos los resueltos juntos desde la lista de hilos.`,
+              confirmLabel: "Marcar como resuelto",
+              cancelLabel: "Cancelar",
+            },
+      );
       if (!confirmed) return;
 
       deletingThreadId = thread.id;
       firePanel();
       try {
-        let res = await Server.RpcAsync<unknown>("projects", "deleteThread", {
-          threadID: thread.id,
-          removeSession: true,
-        });
-        if (!res.ok && res.status === 400) {
-          res = await Server.RpcAsync<unknown>("projects", "deleteThread", {
+        if (thread.status === "working") {
+          await Server.RpcAsync<unknown>("projects", "stopThread", {
             threadID: thread.id,
           });
         }
-        if (!res.ok && res.status === 404) {
-          res = await Server.RpcAsync<unknown>("projects", "cleanupThreads", {
-            projectID: thread.projectID,
-            threadIDs: [thread.id],
-            mode: "delete",
-            removeSessions: true,
+
+        const resolveRes = await Server.RpcAsync<unknown>("projects", "setThreadStatus", {
+          threadID: thread.id,
+          status: "resolved",
+          subtitle: canDeleteIndividually ? "Eliminado" : "Resuelto",
+        });
+        if (!resolveRes.ok) {
+          Toast.Show({
+            title: resolveRes.error ?? "No se pudo actualizar el estado del hilo",
+            variant: "error",
           });
+          return;
         }
+
+        if (!canDeleteIndividually) {
+          if (selectedThreadByProject.get(thread.projectID) === thread.id) {
+            selectedThreadByProject.delete(thread.projectID);
+          }
+          if (selectedThreadId === thread.id) {
+            selectedThreadId = null;
+          }
+          Toast.Show({ title: "Hilo marcado como resuelto", variant: "success" });
+          refreshAll(sessionId);
+          return;
+        }
+
+        const res = await Server.RpcAsync<unknown>("projects", "cleanupThreads", {
+          projectID: thread.projectID,
+          statuses: ["resolved"],
+          mode: "delete",
+          removeSessions: true,
+        });
         if (!res.ok) {
           Toast.Show({
             title: res.error ?? "No se pudo borrar el hilo",
@@ -1886,6 +1915,7 @@ export default plugin.defineWindow((ctx) => {
     if (memoryBusyKey === key) return;
     memoryBusyKey = key;
     changed.Fire();
+    firePanel();
     task.spawn(async () => {
       try {
         const res = await Server.RpcAsync<unknown>("projects", "deleteMemory", {
@@ -2106,7 +2136,7 @@ export default plugin.defineWindow((ctx) => {
     });
   }
 
-  function loadWorkspaceOverview(silent = false): void {
+  function loadWorkspaceOverview(silent = false, suppressInitialSignal = false): void {
     if (missionControlLoading) {
       missionControlPendingRefresh = true;
       if (!silent) {
@@ -2121,7 +2151,9 @@ export default plugin.defineWindow((ctx) => {
       missionControlError = null;
     }
     missionControlRevision += 1;
-    fireMissionControl();
+    if (!suppressInitialSignal) {
+      fireMissionControl();
+    }
 
     task.spawn(async () => {
       try {
@@ -2694,6 +2726,11 @@ export default plugin.defineWindow((ctx) => {
     fireAllUi();
   });
 
+  Diff.Changed.Connect(() => {
+    diffRevision += 1;
+    fireTimeline();
+  });
+
   Sessions.RoutedChanged.Connect((session) => {
     const snap = session?.id ? snapshotsBySession.get(session.id) : undefined;
     selectedThreadId = snap ? (selectedThreadByProject.get(snap.project.id) ?? null) : null;
@@ -3049,11 +3086,14 @@ export default plugin.defineWindow((ctx) => {
                   changed.Fire();
                   task.spawn(async () => {
                     try {
+                      const goal = goalEditor.Text().trim();
+                      const directory = directoryEditor.Text().trim();
+                      const instructions = instructionsEditor.Text().trim();
                       const res = await Server.RpcAsync<unknown>("projects", "createProject", {
                         name,
-                        goal: goalEditor.Text().trim() || undefined,
-                        directory: directoryEditor.Text().trim() || undefined,
-                        instructions: instructionsEditor.Text().trim() || undefined,
+                        ...(goal ? { goal } : {}),
+                        ...(directory ? { directory } : {}),
+                        ...(instructions ? { instructions } : {}),
                         pinned: true,
                       });
                       const payload = unwrapRpc(res.json);
@@ -3159,7 +3199,7 @@ export default plugin.defineWindow((ctx) => {
         ? (snapshotsBySession.get(routedId)?.project.id ?? null)
         : null;
       if (!missionControlOverview && !missionControlLoading && !missionControlError) {
-        loadWorkspaceOverview(false);
+        loadWorkspaceOverview(false, true);
       }
 
       return view.Memo(
@@ -3270,11 +3310,12 @@ export default plugin.defineWindow((ctx) => {
 
       const detailTimelineRevision = isThreadDetailOpen ? timelineRevision : 0;
       const detailDiffRevision = isThreadDetailOpen ? diffRevision : 0;
+      const detailDiffMode = isThreadDetailOpen ? Diff.Mode() : "";
       const detailReplyVer = isThreadDetailOpen ? replyEditor.Version() : 0;
 
       return view.Memo(
         "overview-panel",
-        `${props.sessionId}:${activeTab}:${threadSubTab}:${activeSelectedId ?? ""}:${listDensity}:${previewKey}:${filterEditor.Version()}:${detailReplyVer}:${panelVer}:${sideVer}:${timelineVer}:${detailTimelineRevision}:${modelsCatalogVersion}:${detailDiffRevision}:${workingTick}:${projects.length}:${loading}:${sendingReply}:${cleaningMode ?? ""}:${settingModelThreadId ?? ""}:${deletingThreadId ?? ""}:${removingContextId ?? ""}:${deletingAutomationId ?? ""}:${autoKey}:${pendingPermissionBusy.size}:${lastError ?? ""}`,
+        `${props.sessionId}:${snap?.project.id ?? ""}:${activeTab}:${threadSubTab}:${activeSelectedId ?? ""}:${listDensity}:${previewKey}:${filterEditor.Version()}:${detailReplyVer}:${panelVer}:${sideVer}:${timelineVer}:${detailTimelineRevision}:${modelsCatalogVersion}:${detailDiffRevision}:${detailDiffMode}:${workingTick}:${projects.length}:${loading}:${sendingReply}:${cleaningMode ?? ""}:${settingModelThreadId ?? ""}:${deletingThreadId ?? ""}:${removingContextId ?? ""}:${deletingAutomationId ?? ""}:${memoryBusyKey ?? ""}:${autoKey}:${pendingPermissionBusy.size}:${lastError ?? ""}`,
         () => {
           // Non-project session fallback
           if (!snap) {

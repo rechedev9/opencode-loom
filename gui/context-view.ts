@@ -562,8 +562,9 @@ export function renderAutomationsTab(
                 ui.row({ align: "center", gap: 6, grow: 1, shrink: true, minW: 0 }, [
                   ui.icon("clock", {
                     size: 13,
-                    tone: item.status === "active" ? "accent" : undefined,
-                    color: item.status === "active" ? undefined : "icon-weaker",
+                    ...(item.status === "active"
+                      ? { tone: "accent" }
+                      : { color: "icon-weaker" }),
                     shrink: false,
                   }),
                   ui.text(item.name, {

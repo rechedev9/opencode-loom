@@ -29,17 +29,20 @@ const FAILING_STATES = new Set(["FAILURE", "ERROR"]);
 const PENDING_STATES = new Set(["PENDING", "EXPECTED"]);
 const MERGE_QUEUE_STATES = new Set(["QUEUED", "MERGE_QUEUE", "IN_QUEUE"]);
 
-function prop(value: unknown, key: string): unknown {
-  if (typeof value !== "object" || value === null) return undefined;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function prop(value: Record<string, unknown>, key: string): unknown {
   return Reflect.get(value, key);
 }
 
-function readString(value: unknown, key: string): string | undefined {
+function readString(value: Record<string, unknown>, key: string): string | undefined {
   const field = prop(value, key);
   return typeof field === "string" ? field : undefined;
 }
 
-function readBool(value: unknown, key: string): boolean | undefined {
+function readBool(value: Record<string, unknown>, key: string): boolean | undefined {
   const field = prop(value, key);
   return typeof field === "boolean" ? field : undefined;
 }
@@ -61,7 +64,7 @@ function extractCheckEntries(rawRollup: unknown): readonly unknown[] {
   if (Array.isArray(rawRollup)) {
     return rawRollup;
   }
-  if (typeof rawRollup === "object" && rawRollup !== null) {
+  if (isRecord(rawRollup)) {
     const contexts = prop(rawRollup, "contexts");
     if (Array.isArray(contexts)) return contexts;
     const nodes = prop(rawRollup, "nodes");
@@ -79,7 +82,7 @@ function classifyStatusCheckRollup(rawRollup: unknown): PrCheckStatus {
   let hasPassing = false;
 
   for (const entry of entries) {
-    if (typeof entry !== "object" || entry === null) continue;
+    if (!isRecord(entry)) continue;
     const conclusion = readString(entry, "conclusion")?.trim().toUpperCase();
     const status = readString(entry, "status")?.trim().toUpperCase();
     const state = readString(entry, "state")?.trim().toUpperCase();
@@ -122,7 +125,7 @@ function extractFailingChecks(rawRollup: unknown): string[] {
   const seen = new Set<string>();
 
   for (const entry of entries) {
-    if (typeof entry !== "object" || entry === null) continue;
+    if (!isRecord(entry)) continue;
     const conclusion = readString(entry, "conclusion")?.trim().toUpperCase();
     const state = readString(entry, "state")?.trim().toUpperCase();
     const isFailing =
@@ -130,11 +133,10 @@ function extractFailingChecks(rawRollup: unknown): string[] {
       (state && FAILING_STATES.has(state));
     if (!isFailing) continue;
 
-    const name = (
-      readString(entry, "name") ??
-      readString(entry, "context") ??
-      readString(entry, "title")
-    )?.trim();
+    const name =
+      readString(entry, "name")?.trim() ||
+      readString(entry, "context")?.trim() ||
+      readString(entry, "title")?.trim();
     if (name && !seen.has(name)) {
       seen.add(name);
       failing.push(name);
@@ -144,7 +146,7 @@ function extractFailingChecks(rawRollup: unknown): string[] {
   return failing;
 }
 
-function detectMergeQueue(parsed: unknown): boolean {
+function detectMergeQueue(parsed: Record<string, unknown>): boolean {
   const autoMergeRequest = prop(parsed, "autoMergeRequest");
   if (typeof autoMergeRequest === "object" && autoMergeRequest !== null) {
     return true;
@@ -170,7 +172,7 @@ export function parseGhPrViewOutput(
     return undefined;
   }
 
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+  if (!isRecord(parsed)) {
     return undefined;
   }
 
@@ -210,7 +212,9 @@ export function deriveThreadTransitionFromPr(
   prNumber?: number,
 ): DerivedPrTransition {
   const prLabel =
-    prNumber !== undefined && Number.isFinite(prNumber) ? `PR #${prNumber}` : "PR";
+    prNumber !== undefined && Number.isFinite(prNumber) && prNumber > 0
+      ? `PR #${prNumber}`
+      : "PR";
 
   if (prInfo.state === "MERGED") {
     return {

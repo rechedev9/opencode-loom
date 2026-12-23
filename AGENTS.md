@@ -24,6 +24,16 @@ pnpm run check
 
 (`pnpm run typecheck && pnpm run typecheck:gui && pnpm test`).
 
+## Workflow & Git Rules
+
+You always work on `main`, locally, and merge to `main`, no branches if not specified. If the user says push to prod you do it no questions asked. Always commit everything your work or not, never leave `main` dirty, of course making sure it passes all our checks.
+
+## Thread Lifecycle Rules
+
+- Keep only active states visible in the Coordinator context and right-hand thread list (`working`, `waiting_on_you` / `idle` needing attention, `ready_for_review`, `queued`, `snoozed`).
+- Once an inactive thread finishes its work and has been reviewed/integrated, mark it `resolved`.
+- `resolved` threads never send feedback notifications to the Coordinator and are omitted from Coordinator `<context>` and the main thread list so history never bloats into an infinite thread.
+
 ## Rules
 
 1. **No unsafe casts or non-null assertions:** never use `as <Type>` casts or postfix `!` assertions; narrow values at runtime with type guards.

@@ -36,7 +36,16 @@ function isPathInside(baseDir: string, candidatePath: string): boolean {
   return true;
 }
 
-async function resolveWithExistingAncestor(targetPath: string): Promise<string> {
+const MAX_SYMLINK_HOPS = 40;
+
+async function resolveWithExistingAncestor(
+  targetPath: string,
+  depth: number = 0,
+): Promise<string> {
+  if (depth > MAX_SYMLINK_HOPS) {
+    throw new Error("Too many symbolic link levels.");
+  }
+
   const absolute = path.resolve(targetPath);
   const trailingSegments: string[] = [];
   let cursor = absolute;
@@ -51,6 +60,24 @@ async function resolveWithExistingAncestor(targetPath: string): Promise<string> 
       if (!isEnoentError(error)) {
         throw error;
       }
+
+      // Check if cursor itself is a dangling symlink (lstat succeeds where realpath fails with ENOENT).
+      try {
+        const stat = await fs.lstat(cursor);
+        if (stat.isSymbolicLink()) {
+          const linkTarget = await fs.readlink(cursor);
+          const resolvedLink = path.resolve(path.dirname(cursor), linkTarget);
+          const resolvedTarget = await resolveWithExistingAncestor(resolvedLink, depth + 1);
+          return trailingSegments.length === 0
+            ? resolvedTarget
+            : path.join(resolvedTarget, ...trailingSegments);
+        }
+      } catch (lstatError) {
+        if (!isEnoentError(lstatError)) {
+          throw lstatError;
+        }
+      }
+
       const parent = path.dirname(cursor);
       if (parent === cursor) {
         return absolute;
@@ -118,12 +145,7 @@ export async function resolveSafeArtifactPath(
       return { error: `Failed to resolve artifact path: ${reason}` };
     }
     try {
-      const parentDir = path.dirname(candidatePath);
-      const realParent = await resolveWithExistingAncestor(parentDir);
-      realCandidate =
-        candidatePath === baseDir
-          ? realBase
-          : path.join(realParent, path.basename(candidatePath));
+      realCandidate = await resolveWithExistingAncestor(candidatePath);
     } catch (parentError) {
       const reason = parentError instanceof Error ? parentError.message : String(parentError);
       return { error: `Failed to resolve artifact parent directory: ${reason}` };
@@ -230,11 +252,7 @@ export class CrossProjectLoopGuard {
         now - entry.timestamp < this.#bounceWindowMs,
     );
     if (immediateBounce) {
-      if (active.length === 0) {
-        this.#hopsByPair.delete(key);
-      } else {
-        this.#hopsByPair.set(key, active);
-      }
+      this.#hopsByPair.set(key, active);
       return {
         allowed: false,
         reason: `Immediate cross-project cycle detected (${to} -> ${from} -> ${to} within ${Math.round(this.#bounceWindowMs / 1000)}s).`,
@@ -331,7 +349,7 @@ export class NotifyCooldownGuard {
 
   clear(threadID?: string): void {
     if (threadID !== undefined) {
-      this.#stateByThread.delete(threadID);
+      this.#stateByThread.delete(threadID.trim());
       return;
     }
     this.#stateByThread.clear();

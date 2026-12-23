@@ -69,11 +69,12 @@ export function buildCoordinatorContextBlock(
     }
   }
 
-  lines.push("", "## Active & Recent Threads");
-  if (threads.length === 0) {
-    lines.push("No threads started yet.");
+  lines.push("", "## Active Threads");
+  const activeThreads = threads.filter((thread) => thread.status !== "resolved");
+  if (activeThreads.length === 0) {
+    lines.push("No active threads.");
   } else {
-    for (const thread of threads.slice(0, 30)) {
+    for (const thread of activeThreads.slice(0, 30)) {
       const prTag = thread.prUrl ? ` | PR: ${thread.prUrl}` : "";
       const branchTag = thread.branch ? ` | branch: ${thread.branch}` : "";
       const collisionTag =

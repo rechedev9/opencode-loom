@@ -1,6 +1,6 @@
 {
   "name": "opencode-loom",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "packageManager": "pnpm@11.22.0",
   "description": "Weave parallel coding threads from one Project Coordinator inside OpenCode V2 and OpenCode Desktop (Rune).",
   "license": "MIT",
@@ -27,6 +27,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./rpc": "./src/rpc.ts",
+    "./tui": "./src/tui.ts",
     "./gui-experimental": "./gui/plugin.toml"
   },
   "files": [

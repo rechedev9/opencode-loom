@@ -2,6 +2,16 @@
 
 All notable changes to `opencode-loom` are documented in this file.
 
+## [0.5.0] - 2026-12-23
+
+### Added
+- **PR Watcher with CI and merge state:** linked PRs now track their CI checks and merge readiness alongside the thread status and PR link.
+- **Live streaming in the right panel:** the embedded Rune thread view streams assistant output live in the right-hand detail panel while a worker is running.
+- **Project templates:** start new projects from reusable templates (name, goal, instructions, and context defaults) instead of filling every field from scratch.
+- **Convertir/Mover a proyecto session menu:** the Desktop session menu can now adopt an existing session as a Project Coordinator or move it into a project as a worker thread.
+- **TUI companion (`./tui`):** new `src/tui.ts` plugin built on `@opencode/plugin/tui` and `ProjectsRpc`, exported as `./tui`. Registers **Loom: Proyectos e hilos activos**, **Loom: Limpiar hilos inactivos**, **Loom: Nuevo proyecto rápido**, and **Loom: Refrescar estado de PRs** in the command palette (plus `/loom-projects`, `/loom-cleanup`, `/loom-new` slash commands).
+- **v0.5 docs:** README section for the TUI companion and updated feature overview.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added

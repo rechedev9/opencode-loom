@@ -8,8 +8,12 @@ import {
   extractPendingPermissions,
   formatElapsedTime,
   formatModelRef,
+  formatPrBadgeText,
   formatRelativeTime,
   formatShortModelName,
+  getPrPillFill,
+  getPrStatusColor,
+  getPrStatusTone,
   isModelTier,
   mergePermissions,
   statusIcon,
@@ -19,7 +23,9 @@ import type {
   PendingPermission,
   ProjectSnapshot,
   ProjectsApp,
+  ThreadPrInfo,
   ThreadRecord,
+  ThreadViewCallbacks,
   TimelineTodo,
 } from "./types";
 
@@ -278,15 +284,51 @@ function renderThreadChangesView(
   );
 }
 
+function renderPrListIndicator(prInfo?: ThreadPrInfo): UiNode[] {
+  if (!prInfo) return [];
+  if (prInfo.state === "MERGED") {
+    return [
+      ui.text("merged", {
+        size: 10,
+        color: "text-muted",
+        mono: true,
+        noWrap: true,
+      }),
+    ];
+  }
+  if (prInfo.state === "CLOSED") {
+    return [
+      ui.text("cerrada", {
+        size: 10,
+        color: "text-muted",
+        mono: true,
+        noWrap: true,
+      }),
+    ];
+  }
+  if (prInfo.checkStatus === "passing") {
+    return [ui.icon("circle-check", { size: 11, tone: "success" })];
+  }
+  if (prInfo.checkStatus === "failing") {
+    return [ui.icon("circle-exclamation", { size: 11, tone: "danger" })];
+  }
+  if (prInfo.checkStatus === "pending") {
+    return [ui.icon("clock", { size: 11, tone: "warning" })];
+  }
+  return [];
+}
+
 export function renderThreadDetail(
   view: View,
   app: ProjectsApp,
   snap: ProjectSnapshot,
   thread: ThreadRecord,
   sessionId: string,
+  callbacks?: ThreadViewCallbacks,
 ): UiNode {
   const { Server, Models, Menu, Links, Diff } = app.services;
   const { replyEditor } = app.editors;
+  const onRefreshPrStatus = callbacks?.onRefreshPrStatus ?? app.onRefreshPrStatus;
 
   const timeline = app.timelinesByThread.get(thread.id) ?? emptyTimelineState();
   const combinedPermissions = mergePermissions(
@@ -308,6 +350,8 @@ export function renderThreadDetail(
     changedFilesCount > 0 ? `Cambios (${changedFilesCount})` : "Cambios";
 
   const timelineNodes: UiNode[] = [];
+  const streamingText = timeline.streamingText ?? "";
+  const hasStreamingText = streamingText.trim().length > 0;
 
   if (timeline.messages.length > 0) {
     for (const msg of timeline.messages) {
@@ -411,7 +455,7 @@ export function renderThreadDetail(
           ],
         ),
       );
-    } else if (!timeline.loading) {
+    } else if (!timeline.loading && !hasStreamingText) {
       timelineNodes.push(
         ui.frame(
           {
@@ -440,6 +484,20 @@ export function renderThreadDetail(
     }
   }
 
+  if (hasStreamingText) {
+    timelineNodes.push(
+      ui.col({ key: `streaming-${thread.id}`, w: "full", gap: 4, py: 2 }, [
+        ui.markdown({
+          key: `streaming-md-${thread.id}`,
+          source: streamingText,
+          streaming: true,
+          size: "small",
+          selectable: true,
+        }),
+      ]),
+    );
+  }
+
   if (timeline.sessionMissing) {
     timelineNodes.push(
       ui.row({ key: `session-archived-${thread.id}`, w: "full", align: "center", gap: 6, py: 2 }, [
@@ -458,10 +516,31 @@ export function renderThreadDetail(
   const canSend = !sendingReply && hasReplyText;
   const showStopAction = thread.status === "working" && !hasReplyText;
   const activeLabel =
-    timeline.activeStep?.label || thread.subtitle || "Trabajando...";
-  const elapsedSince = timeline.activeStep?.startedAt ?? thread.updatedAt;
+    timeline.activeToolLabel ||
+    timeline.activeStep?.label ||
+    thread.subtitle ||
+    "Trabajando...";
+  const elapsedSince =
+    timeline.streamingStartedAt ??
+    timeline.activeStep?.startedAt ??
+    thread.updatedAt;
   const busyModel = app.getSettingModelThreadId() === thread.id;
   const busyDeleting = app.getDeletingThreadId() === thread.id;
+  const hasPrPill = Boolean(thread.prNumber || thread.prUrl || thread.prInfo);
+  const prFill = getPrPillFill(thread.prInfo);
+  const prColor = getPrStatusColor(thread.prInfo);
+  const prTone = getPrStatusTone(thread.prInfo);
+  const prBadgeText = formatPrBadgeText(thread.prNumber, thread.prInfo);
+  const prHelpParts: string[] = [];
+  if (thread.prInfo?.title) prHelpParts.push(thread.prInfo.title);
+  if (thread.prUrl) {
+    prHelpParts.push(thread.prUrl);
+  } else if (thread.prNumber !== undefined) {
+    prHelpParts.push(`Pull Request #${thread.prNumber}`);
+  } else {
+    prHelpParts.push("Pull Request");
+  }
+  const prHelpText = prHelpParts.join(" — ");
 
   return ui.col({ w: "full", h: "full", fill: "bg-base" }, [
     // ZONE 1: Fixed slim header + compact Chat | Cambios bar
@@ -506,6 +585,14 @@ export function renderThreadDetail(
               },
             ];
 
+            if ((thread.prUrl || thread.prNumber) && onRefreshPrStatus) {
+              items.push({
+                id: "refresh-pr",
+                title: "Actualizar estado de PR",
+                icon: "refresh",
+              });
+            }
+
             if (thread.status === "working") {
               items.push({
                 id: "stop",
@@ -546,6 +633,10 @@ export function renderThreadDetail(
 
             if (picked === "open-tab") {
               app.openThreadTab(thread);
+            } else if (picked === "refresh-pr") {
+              if (onRefreshPrStatus) {
+                onRefreshPrStatus(snap.project.id, thread.id, sessionId);
+              }
             } else if (picked === "stop") {
               await Server.RpcAsync("projects", "stopThread", { threadID: thread.id });
               app.refreshAll(sessionId);
@@ -691,9 +782,9 @@ export function renderThreadDetail(
           ),
         ]),
 
-    // ZONE 3: Fixed bottom (floating green #PR pill + compact composer + model selector)
+    // ZONE 3: Fixed bottom (floating #PR pill + compact composer + model selector)
     ui.col({ w: "full", shrink: false, fill: "bg-base" }, [
-      ...(thread.prNumber
+      ...(hasPrPill
         ? [
             ui.row({ w: "full", px: 10, pt: 6, pb: 4, align: "center", justify: "start" }, [
               ui.row(
@@ -704,12 +795,12 @@ export function renderThreadDetail(
                   px: 9,
                   py: 3,
                   radius: 12,
-                  fill: "status-success-bg",
+                  fill: prFill,
                   border: "border-weak",
                   borderWidth: 1,
                   hover: thread.prUrl ? "surface-hover" : undefined,
                   cursor: thread.prUrl ? "pointer" : "default",
-                  help: thread.prUrl ?? `Pull Request #${thread.prNumber}`,
+                  help: prHelpText,
                   onPress: thread.prUrl
                     ? view.Handler(() => {
                         const url = thread.prUrl;
@@ -718,16 +809,30 @@ export function renderThreadDetail(
                     : undefined,
                 },
                 [
-                  ui.icon("github", { size: 12, tone: "success" }),
-                  ui.text(`#${thread.prNumber}`, {
+                  ui.icon(
+                    "github",
+                    prTone
+                      ? { size: 12, tone: prTone }
+                      : { size: 12, color: "icon-weak" },
+                  ),
+                  ui.text(prBadgeText, {
                     size: 11,
                     weight: "semibold",
-                    color: "status-success",
+                    color: prColor,
                     mono: true,
                     noWrap: true,
+                    truncate: true,
+                    maxW: 260,
                   }),
                   ...(thread.prUrl
-                    ? [ui.icon("arrow-up-right", { size: 11, tone: "success" })]
+                    ? [
+                        ui.icon(
+                          "arrow-up-right",
+                          prTone
+                            ? { size: 11, tone: prTone }
+                            : { size: 11, color: "icon-weak" },
+                        ),
+                      ]
                     : []),
                 ],
               ),
@@ -933,7 +1038,13 @@ export function renderThreadsList(
                 cachedPerms,
               );
               const subtitleText = thread.waitingReason ?? thread.subtitle;
-              const hasGitLine = Boolean(thread.prNumber || thread.branch);
+              const prLabel =
+                thread.prNumber !== undefined
+                  ? `#${thread.prNumber}`
+                  : thread.prUrl || thread.prInfo
+                    ? "PR"
+                    : "";
+              const hasGitLine = Boolean(prLabel || thread.branch);
 
               return ui.col({ key: thread.id, w: "full", gap: 4 }, [
                 ui.box(
@@ -987,18 +1098,19 @@ export function renderThreadsList(
                             ui.box({ pl: 20, pt: 1 }, [
                               ui.row({ align: "center", gap: 5 }, [
                                 ui.text("└", { size: 11, color: "text-weaker" }),
-                                ...(thread.prNumber
+                                ...(prLabel
                                   ? [
-                                      ui.text(`#${thread.prNumber}`, {
+                                      ui.text(prLabel, {
                                         size: 11,
                                         weight: "medium",
-                                        color: "status-success",
+                                        color: getPrStatusColor(thread.prInfo),
                                         mono: true,
                                         noWrap: true,
                                       }),
+                                      ...renderPrListIndicator(thread.prInfo),
                                     ]
                                   : []),
-                                ...(thread.prNumber && thread.branch
+                                ...(prLabel && thread.branch
                                   ? [ui.text("/", { size: 11, color: "text-weaker" })]
                                   : []),
                                 ...(thread.branch

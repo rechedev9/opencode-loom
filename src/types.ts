@@ -6,6 +6,17 @@ export type ThreadStatus =
   | "idle"
   | "resolved";
 
+export type PrCheckStatus = "passing" | "failing" | "pending" | "unknown";
+
+export interface ThreadPrInfo {
+  readonly state: "OPEN" | "MERGED" | "CLOSED";
+  readonly checkStatus: PrCheckStatus;
+  readonly reviewDecision?: string;
+  readonly mergeQueue?: boolean;
+  readonly title?: string;
+  readonly checkedAt: number;
+}
+
 export type ModelTier = "fast" | "standard" | "heavy";
 
 export interface ModelSelection {
@@ -105,6 +116,7 @@ export interface ThreadRecord {
   readonly branch?: string;
   readonly prUrl?: string;
   readonly prNumber?: number;
+  readonly prInfo?: ThreadPrInfo;
   readonly model?: string;
   readonly tier?: ModelTier;
   readonly launchedByMessageID?: string;

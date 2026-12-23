@@ -49,6 +49,17 @@ export interface ActiveStepInfo {
   startedAt?: number;
 }
 
+export type PrCheckStatus = "passing" | "failing" | "pending" | "unknown";
+
+export interface ThreadPrInfo {
+  state: "OPEN" | "MERGED" | "CLOSED";
+  checkStatus: PrCheckStatus;
+  reviewDecision?: string;
+  mergeQueue?: boolean;
+  title?: string;
+  checkedAt: number;
+}
+
 export interface ThreadTimelineState {
   loading: boolean;
   loaded: boolean;
@@ -60,6 +71,13 @@ export interface ThreadTimelineState {
   pendingPermissions: PendingPermission[];
   model: string;
   updatedAt: number;
+  streamingText?: string;
+  activeToolLabel?: string;
+  streamingStartedAt?: number;
+}
+
+export interface ThreadViewCallbacks {
+  onRefreshPrStatus?: (projectId: string, threadId: string, sessionId: string) => void;
 }
 
 export interface ProjectSummary {
@@ -91,6 +109,7 @@ export interface ThreadRecord {
   branch?: string;
   prUrl?: string;
   prNumber?: number;
+  prInfo?: ThreadPrInfo;
   model?: string | ModelSelection;
   tier?: ModelTier;
   launchedByMessageID?: string;
@@ -377,4 +396,5 @@ export interface ProjectsApp {
   handleSaveProjectSettings(snap: ProjectSnapshot): void;
   handleWriteMemory(projectID: string): void;
   handleDeleteMemory(projectID: string, key: string): void;
+  onRefreshPrStatus?: (projectId: string, threadId: string, sessionId: string) => void;
 }

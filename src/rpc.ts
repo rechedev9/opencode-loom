@@ -725,6 +725,70 @@ export const ProjectsRpc = Rpc.define({
         additionalProperties: false,
       },
     },
+    refreshPrStatus: {
+      input: {
+        type: "object",
+        properties: {
+          projectID: { type: "string" },
+          threadID: { type: "string" },
+        },
+        required: ["projectID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          updated: { type: "number" },
+          threads: { type: "array", items: anyObjectSchema },
+        },
+        required: ["updated", "threads"],
+        additionalProperties: false,
+      },
+      errors: {
+        not_found: {
+          type: "object",
+          properties: { projectID: { type: "string" } },
+          required: ["projectID"],
+          additionalProperties: false,
+        },
+      },
+    },
+    moveSessionToProject: {
+      input: {
+        type: "object",
+        properties: {
+          projectID: { type: "string" },
+          sessionID: { type: "string" },
+          title: { type: "string" },
+        },
+        required: ["projectID", "sessionID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          thread: anyObjectSchema,
+        },
+        required: ["thread"],
+        additionalProperties: false,
+      },
+      errors: {
+        not_found: {
+          type: "object",
+          properties: {
+            projectID: { type: "string" },
+            sessionID: { type: "string" },
+          },
+          additionalProperties: false,
+        },
+        invalid_input: {
+          type: "object",
+          properties: { reason: { type: "string" } },
+          required: ["reason"],
+          additionalProperties: false,
+        },
+      },
+    },
   },
   events: {
     updated: {

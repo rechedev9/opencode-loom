@@ -11,6 +11,7 @@ import {
   extractEventSessionId,
   formatModelRef,
   formatShortModelName,
+  getArray,
   getBool,
   getNumber,
   getProp,
@@ -42,6 +43,7 @@ import {
   renderContextTab,
 } from "./context-view";
 import { registerProjectSettingsDialog } from "./settings";
+import { PROJECT_TEMPLATES, type ProjectTemplateId } from "./templates";
 import type {
   AutomationsState,
   ContextItem,
@@ -56,6 +58,7 @@ import type {
   ThreadRecord,
   ThreadStatus,
   ThreadTimelineState,
+  ThreadViewCallbacks,
   ThreadViewTab,
 } from "./types";
 
@@ -115,6 +118,7 @@ export default plugin.defineWindow((ctx) => {
 
   let cleaningMode: "idle" | "resolved" | null = null;
   let creatingProject = false;
+  let selectedTemplateId: ProjectTemplateId = "blank";
   let sendingReply = false;
   let settingModelThreadId: string | null = null;
   let deletingThreadId: string | null = null;
@@ -432,6 +436,9 @@ export default plugin.defineWindow((ctx) => {
             pendingPermissions: payloadPerms,
             model,
             updatedAt: Date.now(),
+            streamingText: "",
+            activeToolLabel: undefined,
+            streamingStartedAt: undefined,
           });
         }
       } catch (err) {
@@ -609,10 +616,12 @@ export default plugin.defineWindow((ctx) => {
   }
 
   function openNewProjectDialog(): void {
+    selectedTemplateId = "blank";
     nameEditor.SetText("");
     goalEditor.SetText("");
     directoryEditor.SetText("");
     instructionsEditor.SetText("");
+    changed.Fire();
     Dialog.Open("new-project");
   }
 
@@ -1728,6 +1737,206 @@ export default plugin.defineWindow((ctx) => {
     });
   }
 
+  function handleRefreshPrStatus(
+    projectID: string,
+    threadID: string,
+    sessionId: string,
+  ): void {
+    task.spawn(async () => {
+      const res = await Server.RpcAsync<unknown>("projects", "refreshPrStatus", {
+        projectID,
+        threadID,
+      });
+      if (!res.ok) {
+        Toast.Show({
+          title: res.error ?? "No se pudo actualizar el estado del PR",
+          variant: "error",
+        });
+        return;
+      }
+      const payload = unwrapRpc(res.json);
+      const rawThreads = getArray(payload, "threads") ?? [];
+      let matchedThread: unknown = getProp(payload, "thread");
+      for (const item of rawThreads) {
+        const itemId = getString(item, "id");
+        if (itemId) {
+          applyThreadSnapshotUpdate(itemId, item);
+        }
+        if (itemId === threadID) {
+          matchedThread = item;
+        }
+      }
+      if (matchedThread && !getArray(payload, "threads")) {
+        applyThreadSnapshotUpdate(threadID, matchedThread);
+      }
+
+      const prInfo = getProp(matchedThread, "prInfo");
+      const prState = getString(prInfo, "state") ?? getString(payload, "prStatus");
+      const checkStatus = getString(prInfo, "checkStatus");
+      const prNumber =
+        getNumber(matchedThread, "prNumber") ??
+        getNumber(payload, "prNumber");
+      const updatedCount = getNumber(payload, "updated") ?? 0;
+
+      let statusLabel = "Estado del PR actualizado";
+      if (prState) {
+        const numText = prNumber ? ` #${prNumber}` : "";
+        const checkText = checkStatus ? ` · ${checkStatus}` : "";
+        statusLabel = `PR${numText}: ${prState}${checkText}`;
+      } else if (prNumber) {
+        statusLabel = `PR #${prNumber} comprobado`;
+      } else if (updatedCount > 0) {
+        statusLabel = `${updatedCount} ${updatedCount === 1 ? "PR actualizado" : "PRs actualizados"}`;
+      }
+
+      Toast.Show({
+        title: statusLabel,
+        variant: "success",
+      });
+      changed.Fire();
+      refreshAll(sessionId || Sessions.Routed()?.id);
+    });
+  }
+
+  function adoptSessionFromRow(sessionId: string): void {
+    if (!sessionId) return;
+    task.spawn(async () => {
+      const sessionInfo = Sessions.Get(sessionId);
+      const defaultName = sessionInfo?.title?.trim() || "Nuevo proyecto";
+      const entered = await Dialog.PromptAsync({
+        title: "Convertir en proyecto (Loom)",
+        body: "Elige un nombre para el proyecto. Esta sesión pasará a ser el Coordinador.",
+        initial: defaultName,
+        placeholder: "Nombre del proyecto",
+        confirmLabel: "Crear proyecto",
+        cancelLabel: "Cancelar",
+      });
+      if (entered === null || entered === undefined) return;
+      const name = entered.trim() || defaultName;
+
+      const res = await Server.RpcAsync<unknown>("projects", "adoptSession", {
+        sessionID: sessionId,
+        name,
+        ...(sessionInfo?.directory ? { directory: sessionInfo.directory } : {}),
+      });
+      if (!res.ok) {
+        Toast.Show({
+          title: res.error ?? "No se pudo convertir la sesión en proyecto",
+          variant: "error",
+        });
+        return;
+      }
+      const payload = unwrapRpc(res.json);
+      const rawSnap = getProp(payload, "snapshot");
+      if (isProjectSnapshot(rawSnap)) {
+        storeSnapshot(rawSnap);
+        Tabs.Open({ sessionId: rawSnap.project.coordinatorSessionID, focus: true });
+        Layout.OpenPanel("overview");
+        Toast.Show({ title: `Proyecto "${rawSnap.project.name}" creado`, variant: "success" });
+        refreshAll(rawSnap.project.coordinatorSessionID);
+      } else {
+        Toast.Show({ title: "Proyecto creado", variant: "success" });
+        refreshAll(sessionId);
+      }
+    });
+  }
+
+  function moveSessionFromRow(sessionId: string): void {
+    if (!sessionId) return;
+    task.spawn(async () => {
+      if (projects.length === 0) {
+        const listRes = await Server.RpcAsync<unknown>("projects", "listProjects", {});
+        if (listRes.ok) {
+          const listPayload = unwrapRpc(listRes.json);
+          const rawProjects = getProp(listPayload, "projects");
+          if (isProjectSummaryList(rawProjects)) {
+            projects = rawProjects;
+          }
+        }
+      }
+      if (projects.length === 0) {
+        Toast.Show({
+          title: "No hay proyectos disponibles en Loom. Crea uno primero.",
+          variant: "error",
+        });
+        return;
+      }
+
+      const sessionInfo = Sessions.Get(sessionId);
+      const sessionLabel = sessionInfo?.title?.trim() || sessionId;
+      const pickedProjectId = await Dialog.SelectAsync({
+        title: "Mover a proyecto (Loom)",
+        body: `Selecciona el proyecto de destino para "${sessionLabel}":`,
+        placeholder: "Filtrar proyectos...",
+        options: projects.map((project) => ({
+          value: project.id,
+          label: project.name,
+          description: project.directory || `${project.totalThreads} hilos`,
+        })),
+      });
+      if (!pickedProjectId) return;
+
+      const res = await Server.RpcAsync<unknown>("projects", "moveSessionToProject", {
+        projectID: pickedProjectId,
+        sessionID: sessionId,
+      });
+      if (!res.ok) {
+        Toast.Show({
+          title: res.error ?? "No se pudo mover la sesión al proyecto",
+          variant: "error",
+        });
+        return;
+      }
+
+      const payload = unwrapRpc(res.json);
+      const rawSnap = getProp(payload, "snapshot");
+      if (isProjectSnapshot(rawSnap)) {
+        storeSnapshot(rawSnap);
+      }
+      const rawThread = getProp(payload, "thread");
+      const threadId = getString(rawThread, "id");
+      const targetProject = projects.find((p) => p.id === pickedProjectId);
+      Toast.Show({
+        title: targetProject
+          ? `Sesión movida a "${targetProject.name}"`
+          : "Sesión movida al proyecto",
+        variant: "success",
+      });
+
+      let targetSnap = isProjectSnapshot(rawSnap)
+        ? rawSnap
+        : snapshotsByProject.get(pickedProjectId);
+      if (!targetSnap) {
+        const snapRes = await Server.RpcAsync<unknown>("projects", "getProject", {
+          projectID: pickedProjectId,
+        });
+        if (snapRes.ok) {
+          const snapPayload = unwrapRpc(snapRes.json);
+          const fetchedSnap = getProp(snapPayload, "snapshot");
+          if (isProjectSnapshot(fetchedSnap)) {
+            storeSnapshot(fetchedSnap);
+            targetSnap = fetchedSnap;
+          }
+        }
+      }
+
+      if (targetSnap && threadId) {
+        selectedThreadByProject.set(targetSnap.project.id, threadId);
+        selectedThreadId = threadId;
+        activeTab = "threads";
+        threadSubTab = "chat";
+        Tabs.Open({ sessionId: targetSnap.project.coordinatorSessionID, focus: true });
+        Layout.OpenPanel("overview");
+        loadThreadTimeline(threadId, false);
+      }
+      refreshAll(targetSnap ? targetSnap.project.coordinatorSessionID : targetProject?.coordinatorSessionID);
+    });
+  }
+
+  const threadViewCallbacks: ThreadViewCallbacks = {
+    onRefreshPrStatus: handleRefreshPrStatus,
+  };
+
   const app: ProjectsApp = {
     services: {
       Server,
@@ -1901,6 +2110,7 @@ export default plugin.defineWindow((ctx) => {
     handleSaveProjectSettings,
     handleWriteMemory,
     handleDeleteMemory,
+    onRefreshPrStatus: handleRefreshPrStatus,
   };
 
   // Event wiring
@@ -1926,7 +2136,101 @@ export default plugin.defineWindow((ctx) => {
     }
   });
 
+  Server.OnEvent("session.text.delta", { allServers: true }).Connect((event) => {
+    const openThread = getOpenThreadForActiveProject();
+    if (!openThread) return;
+    const eventSessionId = extractEventSessionId(event);
+    if (!eventSessionId || eventSessionId !== openThread.sessionID) return;
+
+    const data = event.data;
+    const part = getProp(data, "part");
+    const delta =
+      getString(data, "delta") ??
+      getString(data, "text") ??
+      getString(part, "delta") ??
+      getString(part, "text");
+    if (!delta) return;
+
+    const existing = timelinesByThread.get(openThread.id) ?? emptyTimelineState();
+    const prevStreaming = existing.streamingText ?? "";
+    const startedAt =
+      existing.streamingStartedAt ??
+      getNumber(data, "startedAt") ??
+      getNumber(data, "timestamp") ??
+      Date.now();
+    timelinesByThread.set(openThread.id, {
+      ...existing,
+      streamingText: prevStreaming + delta,
+      streamingStartedAt: startedAt,
+    });
+    timelineRevision += 1;
+    changed.Fire();
+  });
+
+  Server.OnEvent("session.step.", { allServers: true }).Connect((event) => {
+    const openThread = getOpenThreadForActiveProject();
+    if (!openThread) return;
+    const eventSessionId = extractEventSessionId(event);
+    if (!eventSessionId || eventSessionId !== openThread.sessionID) return;
+
+    const data = event.data;
+    const stepObj = getProp(data, "step");
+    const toolName =
+      getString(data, "tool") ??
+      getString(data, "toolName") ??
+      getString(data, "label") ??
+      getString(data, "title") ??
+      getString(stepObj, "label") ??
+      getString(stepObj, "tool");
+    const eventType = event.type.toLowerCase();
+    const isStepEnd =
+      eventType.endsWith(".finish") ||
+      eventType.endsWith(".finished") ||
+      eventType.endsWith(".done") ||
+      eventType.endsWith(".completed") ||
+      eventType.endsWith(".end") ||
+      eventType.endsWith(".stop");
+
+    const existing = timelinesByThread.get(openThread.id) ?? emptyTimelineState();
+    const startedAt =
+      existing.streamingStartedAt ??
+      getNumber(data, "startedAt") ??
+      getNumber(data, "timestamp") ??
+      Date.now();
+
+    if (isStepEnd) {
+      timelinesByThread.set(openThread.id, {
+        ...existing,
+        activeToolLabel: undefined,
+      });
+      timelineRevision += 1;
+      changed.Fire();
+      scheduleLiveTimelineReload(openThread.id);
+      return;
+    }
+
+    const nextToolLabel = toolName ?? existing.activeToolLabel;
+    const nextActiveStep = toolName
+      ? {
+          label: toolName,
+          tool: getString(data, "tool") ?? getString(stepObj, "tool"),
+          startedAt,
+        }
+      : existing.activeStep;
+    timelinesByThread.set(openThread.id, {
+      ...existing,
+      activeStep: nextActiveStep,
+      activeToolLabel: nextToolLabel,
+      streamingStartedAt: startedAt,
+    });
+    timelineRevision += 1;
+    changed.Fire();
+  });
+
   Server.OnEvent("session.", { allServers: true }).Connect((event) => {
+    if (event.type === "session.text.delta" || event.type.startsWith("session.step.")) {
+      return;
+    }
     const openThread = getOpenThreadForActiveProject();
     if (!openThread) return;
     const eventSessionId = extractEventSessionId(event);
@@ -2000,6 +2304,27 @@ export default plugin.defineWindow((ctx) => {
     },
   });
 
+  // Session row context menu items
+  ctx.AddMenuItem({
+    menu: "session.row",
+    id: "adopt-as-project",
+    title: "Convertir en proyecto (Loom)",
+    icon: "folder-add-left",
+    order: 20,
+    when: (sessionId) => Boolean(sessionId) && !snapshotsBySession.has(sessionId),
+    run: (sessionId) => adoptSessionFromRow(sessionId),
+  });
+
+  ctx.AddMenuItem({
+    menu: "session.row",
+    id: "move-to-project",
+    title: "Mover a proyecto (Loom)...",
+    icon: "branch",
+    order: 21,
+    when: (sessionId) => Boolean(sessionId) && !snapshotsBySession.has(sessionId),
+    run: (sessionId) => moveSessionFromRow(sessionId),
+  });
+
   // Dialog: New project
   ctx.AddDialog({
     id: "new-project",
@@ -2008,15 +2333,53 @@ export default plugin.defineWindow((ctx) => {
     render: (view) =>
       view.Memo(
         "new-project-dialog",
-        `${changed.Version()}:${creatingProject}:${nameEditor.Version()}:${goalEditor.Version()}:${directoryEditor.Version()}:${instructionsEditor.Version()}`,
-        () =>
-          ui.col({ w: "full" }, [
+        `${changed.Version()}:${selectedTemplateId}:${creatingProject}:${nameEditor.Version()}:${goalEditor.Version()}:${directoryEditor.Version()}:${instructionsEditor.Version()}`,
+        () => {
+          const activeTemplate = PROJECT_TEMPLATES.find((t) => t.id === selectedTemplateId);
+          return ui.col({ w: "full" }, [
             ui.dialogHeader({
               title: "Nuevo proyecto",
               description: "Crea un coordinador con hilos paralelos y memoria compartida.",
             }),
             ui.divider(),
             ui.col({ w: "full", pad: 16, gap: 12 }, [
+              ui.col({ w: "full", gap: 6 }, [
+                ui.text("Plantilla", LABEL_FIELD),
+                ui.row({ w: "full", gap: 6, wrap: true }, [
+                  ...PROJECT_TEMPLATES.map((tpl) => {
+                    const isSelected = selectedTemplateId === tpl.id;
+                    return ui.button({
+                      key: `new-project-tpl-${tpl.id}`,
+                      text: tpl.label,
+                      size: "small",
+                      variant: isSelected ? "primary" : "outline",
+                      help: tpl.description,
+                      onPress: view.Handler(() => {
+                        selectedTemplateId = tpl.id;
+                        instructionsEditor.SetText(tpl.instructions);
+                        const currentGoal = goalEditor.Text().trim();
+                        const goalCameFromTemplate = PROJECT_TEMPLATES.some(
+                          (other) => other.goal && other.goal === currentGoal,
+                        );
+                        if (!currentGoal || goalCameFromTemplate) {
+                          goalEditor.SetText(tpl.goal ?? "");
+                        }
+                        changed.Fire();
+                      }),
+                    });
+                  }),
+                ]),
+                ...(activeTemplate
+                  ? [
+                      ui.text(
+                        activeTemplate.modelTiers
+                          ? `${activeTemplate.description} (incluye tiers sugeridos)`
+                          : activeTemplate.description,
+                        TEXT_FAINT,
+                      ),
+                    ]
+                  : []),
+              ]),
               ui.col({ w: "full", gap: 4 }, [
                 ui.text("Nombre del proyecto", LABEL_FIELD),
                 ui.field({
@@ -2072,6 +2435,9 @@ export default plugin.defineWindow((ctx) => {
                     Toast.Show({ title: "Escribe un nombre para el proyecto" });
                     return;
                   }
+                  const chosenTemplate = PROJECT_TEMPLATES.find(
+                    (t) => t.id === selectedTemplateId,
+                  );
                   creatingProject = true;
                   changed.Fire();
                   task.spawn(async () => {
@@ -2086,14 +2452,32 @@ export default plugin.defineWindow((ctx) => {
                       const payload = unwrapRpc(res.json);
                       const rawSnap = getProp(payload, "snapshot");
                       if (res.ok && isProjectSnapshot(rawSnap)) {
-                        storeSnapshot(rawSnap);
+                        let finalSnap = rawSnap;
+                        if (chosenTemplate && chosenTemplate.modelTiers) {
+                          const tierRes = await Server.RpcAsync<unknown>(
+                            "projects",
+                            "updateProject",
+                            {
+                              projectID: rawSnap.project.id,
+                              modelTiers: chosenTemplate.modelTiers,
+                            },
+                          );
+                          if (tierRes.ok) {
+                            const tierPayload = unwrapRpc(tierRes.json);
+                            const updatedSnap = getProp(tierPayload, "snapshot");
+                            if (isProjectSnapshot(updatedSnap)) {
+                              finalSnap = updatedSnap;
+                            }
+                          }
+                        }
+                        storeSnapshot(finalSnap);
                         Dialog.Close();
                         Tabs.Open({
-                          sessionId: rawSnap.project.coordinatorSessionID,
+                          sessionId: finalSnap.project.coordinatorSessionID,
                           focus: true,
                         });
                         Layout.OpenPanel("overview");
-                        refreshAll(rawSnap.project.coordinatorSessionID);
+                        refreshAll(finalSnap.project.coordinatorSessionID);
                       } else {
                         Toast.Show({
                           title: res.error ?? "No se pudo crear el proyecto",
@@ -2108,7 +2492,8 @@ export default plugin.defineWindow((ctx) => {
                 }),
               }),
             ]),
-          ]),
+          ]);
+        },
       ),
   });
 
@@ -2262,7 +2647,14 @@ export default plugin.defineWindow((ctx) => {
 
           // Embedded thread view (Chat | Cambios)
           if (selectedThread) {
-            return renderThreadDetail(view, app, snap, selectedThread, props.sessionId);
+            return renderThreadDetail(
+              view,
+              app,
+              snap,
+              selectedThread,
+              props.sessionId,
+              threadViewCallbacks,
+            );
           }
 
           // Main panel: Hilos | Contexto | Programadas

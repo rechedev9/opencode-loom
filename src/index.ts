@@ -13,6 +13,7 @@ import {
   WORKER_AGENT_ID,
   WORKER_SYSTEM_PROMPT,
 } from "./prompts.ts";
+import { deriveThreadTransitionFromPr, fetchPrInfo } from "./pr-watcher.ts";
 import { ProjectsRpc } from "./rpc.ts";
 import { ProjectStore } from "./store.ts";
 import type {
@@ -42,6 +43,7 @@ const MAX_RECONNECT_BACKOFF_MS = 15000;
 const NOTIFY_FALLBACK_DEDUP_MS = 30000;
 const AUTO_RESOLVE_IDLE_HOURS = 7 * 24;
 const AUTO_RESOLVE_INTERVAL_MS = 60 * 60 * 1000;
+const PR_WATCHER_INTERVAL_MS = 90 * 1000;
 const TECHNICAL_NOISE_PATTERNS = [/^Instructions updated\b/i, /^Herramientas:\s*/i];
 
 type TrackedEventType =
@@ -1212,6 +1214,102 @@ export async function setupProjectsPlugin(
       });
       await emitChange(input.project.id, "automation_created");
       return toProjectAutomationInfo(created, input.project.id);
+    };
+
+    const refreshProjectPrStatus = async (
+      projectID: string,
+      threadID?: string,
+    ): Promise<{ updated: number; threads: ThreadRecord[] } | undefined> => {
+      const project = await store.getProject(projectID);
+      if (!project) return undefined;
+
+      const allThreads = await store.listThreads(project.id);
+      const targets = allThreads.filter((thread) => {
+        if (threadID && thread.id !== threadID) return false;
+        if (thread.status === "resolved") return false;
+        return Boolean(thread.prUrl?.trim() || thread.prNumber !== undefined);
+      });
+
+      if (targets.length === 0) {
+        return { updated: 0, threads: [] };
+      }
+
+      const updatedThreads: ThreadRecord[] = [];
+      const notifications: Array<{ thread: ThreadRecord; headline: string }> = [];
+
+      for (const thread of targets) {
+        const prRef =
+          thread.prUrl?.trim() ||
+          (thread.prNumber !== undefined ? String(thread.prNumber) : undefined);
+        if (!prRef) continue;
+
+        const prInfo = await fetchPrInfo(thread.worktreeDirectory ?? thread.directory, prRef);
+        if (!prInfo) continue;
+
+        const prevState = thread.prInfo?.state;
+        const prevCheckStatus = thread.prInfo?.checkStatus;
+        const prevStatus = thread.status;
+
+        const updated = await store.mutateThread(thread.id, (current) => {
+          const transition = deriveThreadTransitionFromPr(
+            current.status,
+            prInfo,
+            current.prNumber,
+          );
+          const nextStatus = transition.nextStatus ?? current.status;
+          const nextSubtitle = transition.subtitle ?? current.subtitle;
+          const nextWaitingReason =
+            transition.nextStatus !== undefined
+              ? transition.waitingReason
+              : current.waitingReason;
+          const changed =
+            nextStatus !== current.status ||
+            nextSubtitle !== current.subtitle ||
+            nextWaitingReason !== current.waitingReason ||
+            current.prInfo?.state !== prInfo.state ||
+            current.prInfo?.checkStatus !== prInfo.checkStatus ||
+            current.prInfo?.reviewDecision !== prInfo.reviewDecision ||
+            current.prInfo?.mergeQueue !== prInfo.mergeQueue ||
+            current.prInfo?.title !== prInfo.title;
+          return {
+            ...current,
+            status: nextStatus,
+            subtitle: nextSubtitle,
+            waitingReason: nextWaitingReason,
+            prInfo,
+            updatedAt: changed ? Date.now() : current.updatedAt,
+          };
+        });
+
+        if (!updated) continue;
+        updatedThreads.push(updated);
+
+        const transition = deriveThreadTransitionFromPr(prevStatus, prInfo, updated.prNumber);
+        const becameMerged =
+          prInfo.state === "MERGED" && prevState !== "MERGED" && prevStatus !== "resolved";
+        const becameFailing =
+          prInfo.state === "OPEN" &&
+          prInfo.checkStatus === "failing" &&
+          prevCheckStatus !== "failing";
+
+        if ((becameMerged || becameFailing) && transition.notifyHeadline) {
+          notifications.push({ thread: updated, headline: transition.notifyHeadline });
+        }
+      }
+
+      if (updatedThreads.length > 0) {
+        await syncCoordinatorContext(project.id);
+        const singleThreadID = updatedThreads.length === 1 ? updatedThreads[0]?.id : undefined;
+        await emitChange(project.id, "pr_status_refreshed", singleThreadID);
+        for (const notice of notifications) {
+          await notifyCoordinator(project, notice.thread, notice.headline);
+        }
+      }
+
+      return {
+        updated: updatedThreads.length,
+        threads: updatedThreads.map((item) => ({ ...item })),
+      };
     };
 
     const agentReg = await ctx.agent.transform((editor) => {
@@ -2703,6 +2801,102 @@ export async function setupProjectsPlugin(
           return { deleted: false };
         }
       },
+      refreshPrStatus: async (rawInput, context) => {
+        const projectID = readString(rawInput, "projectID") ?? "";
+        const threadID = readString(rawInput, "threadID")?.trim() || undefined;
+        const result = await refreshProjectPrStatus(projectID, threadID);
+        if (!result) {
+          return context.error("not_found", "Project not found", { projectID });
+        }
+        return result;
+      },
+      moveSessionToProject: async (rawInput, context) => {
+        const projectID = readString(rawInput, "projectID")?.trim() ?? "";
+        const sessionID = readString(rawInput, "sessionID")?.trim() ?? "";
+        const requestedTitle = readString(rawInput, "title")?.trim();
+        if (!projectID || !sessionID) {
+          return context.error("invalid_input", "projectID and sessionID are required", {
+            reason: "missing_required_fields",
+          });
+        }
+
+        const project = await store.getProject(projectID);
+        if (!project) {
+          return context.error("not_found", "Project not found", { projectID });
+        }
+
+        if (project.coordinatorSessionID === sessionID) {
+          return context.error("invalid_input", "Session is already this project's coordinator", {
+            reason: "session_is_coordinator",
+          });
+        }
+
+        const existingThread = await store.findThreadBySession(sessionID);
+        if (existingThread && existingThread.projectID === project.id) {
+          return { thread: { ...existingThread } };
+        }
+
+        const existingProject = await store.findProjectBySession(sessionID);
+        if (existingProject && existingProject.coordinatorSessionID === sessionID) {
+          return context.error("invalid_input", "Session is another project's coordinator", {
+            reason: "session_is_coordinator",
+          });
+        }
+
+        if (existingThread) {
+          const previousProjectID = existingThread.projectID;
+          const moved = await store.mutateThread(existingThread.id, (current) => ({
+            ...current,
+            projectID: project.id,
+            ...(requestedTitle ? { title: requestedTitle } : {}),
+            updatedAt: Date.now(),
+          }));
+          if (!moved) {
+            return context.error("not_found", "Session not found", { sessionID });
+          }
+          await syncWorkerContext(project, moved);
+          await syncCoordinatorContext(previousProjectID);
+          await syncCoordinatorContext(project.id);
+          await emitChange(previousProjectID, "thread_moved_out", moved.id);
+          await emitChange(project.id, "thread_moved_in", moved.id);
+          return { thread: { ...moved } };
+        }
+
+        let sessionInfo;
+        try {
+          sessionInfo = await ctx.session.get({ sessionID });
+        } catch {
+          return context.error("not_found", "Session not found", { sessionID });
+        }
+
+        const sessionTitle = readString(sessionInfo, "title")?.trim() ?? "";
+        const title = requestedTitle || sessionTitle || `Sesión ${sessionID.slice(0, 8)}`;
+        const model = formatModelRef(sessionInfo.model);
+        const now = Date.now();
+        const thread: ThreadRecord = {
+          id: makeId("thr"),
+          projectID: project.id,
+          sessionID,
+          title,
+          goal: title,
+          status: "idle",
+          subtitle: "Sesión movida al proyecto",
+          directory: sessionInfo.location.directory || project.directory,
+          ...(model ? { model } : {}),
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        await store.saveThread(thread);
+        await store.mutateProject(project.id, (current) => ({
+          ...current,
+          updatedAt: now,
+        }));
+        await syncWorkerContext(project, thread);
+        await syncCoordinatorContext(project.id);
+        await emitChange(project.id, "thread_moved_in", thread.id);
+        return { thread: { ...thread } };
+      },
     });
     disposables.push(() => rpcReg.dispose());
 
@@ -2895,6 +3089,34 @@ export async function setupProjectsPlugin(
     }, AUTO_RESOLVE_INTERVAL_MS);
     autoResolveTimer.unref?.();
     disposables.push(() => clearInterval(autoResolveTimer));
+
+    let prWatchInFlight = false;
+    const pollOpenProjectPrs = async (): Promise<void> => {
+      if (controller.signal.aborted || prWatchInFlight) return;
+      prWatchInFlight = true;
+      try {
+        const projects = await store.listProjects();
+        for (const project of projects) {
+          if (controller.signal.aborted) return;
+          if (!isSameDir(ctx.location.directory, project.directory)) continue;
+          try {
+            await refreshProjectPrStatus(project.id);
+          } catch {
+            // Continue checking remaining projects.
+          }
+        }
+      } catch {
+        // Store unavailable; skip background PR poll.
+      } finally {
+        prWatchInFlight = false;
+      }
+    };
+
+    const prWatcherTimer = setInterval(() => {
+      void pollOpenProjectPrs();
+    }, PR_WATCHER_INTERVAL_MS);
+    prWatcherTimer.unref?.();
+    disposables.push(() => clearInterval(prWatcherTimer));
 
     return async () => {
       for (const dispose of disposables.reverse()) {

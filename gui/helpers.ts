@@ -8,10 +8,12 @@ import type {
   ModelTier,
   ModelTiersConfig,
   PendingPermission,
+  PrCheckStatus,
   ProjectSnapshot,
   ProjectSummary,
   ProjectUsageState,
   ProjectUsageSummary,
+  ThreadPrInfo,
   ThreadRecord,
   ThreadStatus,
   ThreadTimelineState,
@@ -459,6 +461,125 @@ export function extractEventSessionId(event: ServerEvent<unknown>): string | und
   );
 }
 
+export function parsePrCheckStatus(value: unknown): PrCheckStatus {
+  if (typeof value !== "string") return "unknown";
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "passing" || normalized === "success" || normalized === "pass") {
+    return "passing";
+  }
+  if (
+    normalized === "failing" ||
+    normalized === "failure" ||
+    normalized === "failed" ||
+    normalized === "error"
+  ) {
+    return "failing";
+  }
+  if (
+    normalized === "pending" ||
+    normalized === "queued" ||
+    normalized === "in_progress"
+  ) {
+    return "pending";
+  }
+  return "unknown";
+}
+
+export function parsePrInfo(raw: unknown): ThreadPrInfo | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const rawState = getString(raw, "state");
+  if (!rawState) return undefined;
+  const upperState = rawState.trim().toUpperCase();
+  let state: "OPEN" | "MERGED" | "CLOSED" | undefined;
+  if (upperState === "OPEN") {
+    state = "OPEN";
+  } else if (upperState === "MERGED") {
+    state = "MERGED";
+  } else if (upperState === "CLOSED") {
+    state = "CLOSED";
+  }
+  if (!state) return undefined;
+
+  const checkStatus = parsePrCheckStatus(getProp(raw, "checkStatus"));
+  const reviewDecision = getString(raw, "reviewDecision");
+  const mergeQueue = getBool(raw, "mergeQueue");
+  const title = getString(raw, "title");
+  const checkedAt = getNumber(raw, "checkedAt") ?? 0;
+
+  return {
+    state,
+    checkStatus,
+    ...(reviewDecision !== undefined ? { reviewDecision } : {}),
+    ...(mergeQueue !== undefined ? { mergeQueue } : {}),
+    ...(title !== undefined ? { title } : {}),
+    checkedAt,
+  };
+}
+
+export function formatPrBadgeText(prNumber?: number, prInfo?: ThreadPrInfo): string {
+  const base = prNumber !== undefined ? `#${prNumber}` : "PR";
+  if (!prInfo) return base;
+  if (prInfo.state === "MERGED") return `${base} · merged`;
+  if (prInfo.state === "CLOSED") return `${base} · cerrada`;
+
+  const parts: string[] = [base];
+  if (prInfo.checkStatus === "passing") {
+    parts.push("CI ✓");
+  } else if (prInfo.checkStatus === "failing") {
+    parts.push("CI ✗");
+  } else if (prInfo.checkStatus === "pending") {
+    parts.push("CI …");
+  }
+
+  const review = prInfo.reviewDecision?.trim().toUpperCase();
+  if (review === "APPROVED") {
+    parts.push("aprobada");
+  } else if (review === "CHANGES_REQUESTED") {
+    parts.push("cambios");
+  } else if (review === "REVIEW_REQUIRED") {
+    parts.push("revisión");
+  }
+
+  if (prInfo.mergeQueue) {
+    parts.push("cola");
+  }
+
+  return parts.join(" · ");
+}
+
+export function getPrStatusColor(prInfo?: ThreadPrInfo): SemanticToken {
+  if (!prInfo) return "status-success";
+  if (prInfo.state === "MERGED" || prInfo.state === "CLOSED") {
+    return "text-muted";
+  }
+  if (prInfo.checkStatus === "passing") return "status-success";
+  if (prInfo.checkStatus === "failing") return "status-danger";
+  if (prInfo.checkStatus === "pending") return "status-warning";
+  return "text-weak";
+}
+
+export function getPrStatusTone(prInfo?: ThreadPrInfo): Tone | undefined {
+  if (!prInfo) return "success";
+  if (prInfo.state === "MERGED" || prInfo.state === "CLOSED") {
+    return undefined;
+  }
+  if (prInfo.checkStatus === "passing") return "success";
+  if (prInfo.checkStatus === "failing") return "danger";
+  if (prInfo.checkStatus === "pending") return "warning";
+  return undefined;
+}
+
+export function getPrPillFill(prInfo?: ThreadPrInfo): SemanticToken {
+  if (!prInfo) return "status-success-bg";
+  if (prInfo.state === "MERGED" || prInfo.state === "CLOSED") {
+    return "surface-1";
+  }
+  if (prInfo.checkStatus === "passing") return "status-success-bg";
+  if (prInfo.checkStatus === "failing") return "status-danger-bg";
+  if (prInfo.checkStatus === "pending") return "status-warning-bg";
+  return "surface-1";
+}
+
 export function mergeThreadFromPayload(existing: ThreadRecord, raw: unknown): ThreadRecord {
   if (typeof raw !== "object" || raw === null) return existing;
   const nextStatusRaw = getProp(raw, "status");
@@ -468,6 +589,7 @@ export function mergeThreadFromPayload(existing: ThreadRecord, raw: unknown): Th
   const branch = getString(raw, "branch") ?? existing.branch;
   const prUrl = getString(raw, "prUrl") ?? existing.prUrl;
   const prNumber = getNumber(raw, "prNumber") ?? existing.prNumber;
+  const prInfo = parsePrInfo(getProp(raw, "prInfo")) ?? existing.prInfo;
   const updatedAt = getNumber(raw, "updatedAt") ?? existing.updatedAt;
   const lastReportedSummary =
     getString(raw, "lastReportedSummary") ?? existing.lastReportedSummary;
@@ -492,6 +614,7 @@ export function mergeThreadFromPayload(existing: ThreadRecord, raw: unknown): Th
     branch,
     prUrl,
     prNumber,
+    prInfo,
     model: modelRef || undefined,
     tier,
     launchedByMessageID,

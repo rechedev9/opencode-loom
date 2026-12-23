@@ -8,7 +8,10 @@
 `opencode-loom` brings the **Projects (Coordinator + Parallel Threads)** workflow directly into OpenCode V2 without forking OpenCode or running a second Electron app:
 
 - **One Coordinator chat per project:** drop bugs, ideas, PR reviews, or multi-part tasks into a single conversation. Quick questions are answered inline; substantial work fans out into parallel worker threads.
-- **Native OpenCode Desktop (Rune) UI:** pinned **Projects** sidebar, right-hand **`Hilos | Contexto | Programadas`** overview panel, 1-click embedded thread view with live streaming, checklist (`todos`), native **`Chat | Cambios`** diff viewer (`ui.diffView`), and clickable inline thread pills in Coordinator messages.
+- **Native OpenCode Desktop (Rune) UI:** pinned **Projects** sidebar, right-hand **`Hilos | Contexto | Programadas`** overview panel, 1-click embedded thread view with live streaming in the right-hand panel, checklist (`todos`), native **`Chat | Cambios`** diff viewer (`ui.diffView`), and clickable inline thread pills in Coordinator messages.
+- **PR Watcher & project templates:** watch linked PRs with their CI and merge status, and start new projects from reusable templates.
+- **Session to project in one click:** the session menu includes **Convertir/Mover a proyecto** to adopt an existing session as a Coordinator or thread.
+- **Terminal companion (`./tui`):** a lightweight OpenCode TUI plugin that adds **OpenCode Loom** commands to the command palette to browse projects and active threads, clean up idle threads, create projects, and refresh PR status without leaving the terminal.
 - **Local-first & multi-model:** runs on your machine with all your local MCP servers, git hooks, and skills. Route threads by tier (**`fast` / `standard` / `heavy`**) or switch any thread's model on the fly, with real per-thread token & cost tracking.
 - **Shared memory, context & artifacts:** durable `MEMORY.md` shared across Coordinator and threads, live local file/folder/URL context links, and thread deliverables surfaced in Overview.
 - **Optional git worktree isolation:** work in the shared repo by default (`isolate: false`, saving RAM and letting agents see shared code) or isolate colliding edits into per-thread git worktrees (`isolate: true`).
@@ -46,6 +49,7 @@ In **OpenCode Desktop**, open **Settings → Extensions → Plugins**, approve *
 2. Name your project, point it at a local repository, and add standing instructions.
 3. Open **⚙ Ajustes** to configure your model tiers (`fast`, `standard`, `heavy`) and inspect token/cost usage.
 4. Talk to the Coordinator as your chief of staff — or launch threads manually (`+`), branch side thoughts with `/btw`, fork a thread with `/fork`, or ask the Coordinator to clean up idle threads.
+5. Working from the terminal? Run the TUI and open the command palette → **OpenCode Loom** (see [TUI Companion](#tui-companion-tui)).
 
 ---
 
@@ -58,6 +62,8 @@ In **OpenCode Desktop**, open **Settings → Extensions → Plugins**, approve *
 | **Model Routing & Usage** | Per-project `fast` / `standard` / `heavy` model tiers, Coordinator vs thread default models, live token & USD usage breakdown (`getProjectUsage`) |
 | **Context, Memory & Artifacts** | Live `<context>` injection (`ctx.session.instructions.entry.put`), shared `MEMORY.md`, interactive `Contexto` links opened via `Workspace`, `project_save_artifact` |
 | **Decisions, Automations & Cross-Project** | `project_ask_decision` (`ctx.session.form`), `Programadas` tab & `project_schedule_task` (`ctx.experimental.automation`), `project_message_project`, desktop notifications & taskbar badge (`App.SetBadge`) |
+| **PR Watcher, Templates & Session Menu** | Linked PRs with CI and merge state, reusable project templates, and the **Convertir/Mover a proyecto** action in the session menu |
+| **TUI Companion (`./tui`)** | Command-palette actions and slash commands powered by `ProjectsRpc` via `@opencode/plugin/tui` |
 
 ---
 
@@ -67,6 +73,21 @@ In **OpenCode Desktop**, open **Settings → Extensions → Plugins**, approve *
 - `/new-project` — Open the New Project dialog
 - `/btw <task>` — Spin a side task into its own parallel thread without derailing the current chat
 - `/fork [note]` — Fork the current thread/session into a new parallel thread
+
+---
+
+## TUI Companion (`./tui`)
+
+`opencode-loom` also ships a lightweight terminal companion exported as `./tui`. When the plugin package is installed, OpenCode discovers that entrypoint automatically and registers the **OpenCode Loom** group in the TUI command palette.
+
+| Command | What it does |
+|---|---|
+| **Loom: Proyectos e hilos activos** (`/loom-projects`) | Lists projects and their active threads; selecting one jumps to its Coordinator or thread session |
+| **Loom: Limpiar hilos inactivos** (`/loom-cleanup`) | Resolves or deletes `idle`/`resolved` threads older than 24 hours from a chosen project |
+| **Loom: Nuevo proyecto rápido** (`/loom-new`) | Prompts for name, goal, and directory, creates the project, and offers to open its Coordinator |
+| **Loom: Refrescar estado de PRs** | Re-reads every thread with a linked PR from the server and lets you open the thread session or copy its PR URL |
+
+The companion talks only to the existing `ProjectsRpc` contract (`listProjects`, `getProject`, `createProject`, `cleanupThreads`), so it stays in sync with the server plugin and the Desktop GUI.
 
 ---
 

@@ -4,7 +4,16 @@ export type ThreadStatus =
   | "working"
   | "landing"
   | "idle"
-  | "resolved";
+  | "resolved"
+  | "queued"
+  | "snoozed";
+
+export interface FileCollisionWarning {
+  filePath: string;
+  otherThreadID: string;
+  otherThreadTitle: string;
+  detectedAt: number;
+}
 
 export type ModelTier = "fast" | "standard" | "heavy";
 
@@ -78,6 +87,9 @@ export interface ThreadTimelineState {
 
 export interface ThreadViewCallbacks {
   onRefreshPrStatus?: (projectId: string, threadId: string, sessionId: string) => void;
+  onSnoozeThread?: (thread: ThreadRecord, sessionId: string) => void;
+  onUnsnoozeThread?: (thread: ThreadRecord, sessionId: string) => void;
+  onPreviewArtifact?: (artifact: ArtifactRecord, projectID: string, sessionId: string) => void;
 }
 
 export interface ProjectSummary {
@@ -118,6 +130,12 @@ export interface ThreadRecord {
   createdAt: number;
   updatedAt: number;
   lastReportedSummary?: string;
+  dependsOn?: string[];
+  snoozedUntil?: number;
+  snoozeNote?: string;
+  touchedFiles?: string[];
+  collisions?: FileCollisionWarning[];
+  rateLimitedUntil?: number;
 }
 
 export interface MemoryEntry {
@@ -154,9 +172,57 @@ export interface ProjectRecord {
   threadModel?: string | ModelSelection;
   modelTiers?: ModelTiersConfig;
   allowCrossProjectMessaging?: boolean;
+  maxConcurrentThreads?: number;
   contextItems: ContextItem[];
   memory: MemoryEntry[];
   artifacts: ArtifactRecord[];
+}
+
+export interface AttentionThreadItem {
+  projectID: string;
+  projectName: string;
+  thread: ThreadRecord;
+}
+
+export interface WorkspaceOverview {
+  totalProjects: number;
+  totalWorking: number;
+  totalWaiting: number;
+  totalReview: number;
+  totalQueued: number;
+  totalSnoozed: number;
+  projects: ProjectSummary[];
+  attentionThreads: AttentionThreadItem[];
+}
+
+export interface MissionControlState {
+  overview: WorkspaceOverview | null;
+  loading: boolean;
+  error: string | null;
+  activeProjectID?: string | null;
+}
+
+export interface MissionControlCallbacks {
+  onRefresh: () => void;
+  onNewProject: () => void;
+  onOpenAttentionThread: (projectID: string, thread: ThreadRecord) => void;
+  onOpenProject: (project: ProjectSummary) => void;
+  onBack?: () => void;
+}
+
+export interface ArtifactPreviewState {
+  artifact: ArtifactRecord;
+  content: string;
+  truncated: boolean;
+  missing: boolean;
+  loading: boolean;
+  error: string | null;
+}
+
+export interface ArtifactPreviewCallbacks {
+  onBack: () => void;
+  onCopy: (content: string) => void;
+  onOpenFile: (artifact: ArtifactRecord) => void;
 }
 
 export interface ProjectSnapshot {

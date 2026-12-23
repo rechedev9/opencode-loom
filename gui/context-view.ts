@@ -7,13 +7,24 @@ import {
   contextItemIcon,
   formatModelRef,
 } from "./helpers";
-import type { ContextItemAddKind, ProjectSnapshot, ProjectsApp } from "./types";
+import type {
+  ArtifactRecord,
+  ContextItemAddKind,
+  ProjectSnapshot,
+  ProjectsApp,
+} from "./types";
+
+export interface ContextViewCallbacks {
+  onPreviewArtifact?: (artifact: ArtifactRecord, projectID: string, sessionId: string) => void;
+  onExportHandoff?: (projectID: string) => void;
+}
 
 export function renderContextTab(
   view: View,
   app: ProjectsApp,
   snap: ProjectSnapshot,
   sessionId: string,
+  callbacks?: ContextViewCallbacks,
 ): UiNode[] {
   const coordModel = formatModelRef(snap.project.coordinatorModel);
   const threadModel = formatModelRef(snap.project.threadModel);
@@ -21,6 +32,28 @@ export function renderContextTab(
   const removingContextId = app.getRemovingContextId();
 
   return [
+    // Context header with HANDOFF export
+    ui.row({ w: "full", align: "center", justify: "between", gap: 6 }, [
+      ui.text("Contexto del proyecto", LABEL_MUTED),
+      ...(callbacks?.onExportHandoff
+        ? [
+            ui.button({
+              key: `export-handoff-${snap.project.id}`,
+              text: "Exportar HANDOFF.md",
+              icon: "download",
+              size: "small",
+              variant: "ghost-muted",
+              help: "Generar y copiar HANDOFF.md del proyecto",
+              onPress: view.Handler(() => {
+                if (callbacks.onExportHandoff) {
+                  callbacks.onExportHandoff(snap.project.id);
+                }
+              }),
+            }),
+          ]
+        : []),
+    ]),
+
     // Goal & Instructions
     ui.col({ w: "full", gap: 6 }, [
       ui.row({ w: "full", align: "center", justify: "between" }, [
@@ -125,52 +158,93 @@ export function renderContextTab(
           ui.col({ w: "full", gap: 6 }, [
             ui.text(`Artefactos (${snap.project.artifacts.length})`, LABEL_MUTED),
             ...snap.project.artifacts.map((artifact) =>
-              ui.frame(
+              ui.row(
                 {
                   key: artifact.id,
-                  direction: "col",
                   w: "full",
-                  px: 10,
-                  py: 7,
-                  gap: 2,
+                  align: "start",
+                  justify: "between",
+                  gap: 6,
+                  px: 6,
+                  py: 5,
                   radius: 6,
                   fill: "surface-1",
-                  hover: "surface-hover",
                   border: "border-weak",
                   borderWidth: 1,
-                  cursor: "pointer",
-                  help: `Abrir ${artifact.path}`,
-                  onPress: view.Handler(() =>
-                    app.handleOpenContextTarget(
-                      artifact.path,
-                      "file",
-                      snap.project.directory,
-                      sessionId,
-                    ),
-                  ),
                 },
                 [
-                  ui.row({ w: "full", align: "center", gap: 6 }, [
-                    ui.icon("file-document", { size: 12, color: "icon-weak" }),
-                    ui.text(artifact.title, {
-                      size: 12,
-                      weight: "medium",
-                      color: "text-strong",
-                      noWrap: true,
-                      truncate: true,
-                    }),
-                  ]),
-                  ui.text(artifact.summary, {
-                    size: 11,
-                    color: "text-weak",
-                    maxLines: 2,
-                  }),
-                  ui.text(artifact.path, {
-                    size: 10,
-                    color: "text-weaker",
-                    mono: true,
-                    noWrap: true,
-                    truncate: true,
+                  ui.col(
+                    {
+                      grow: 1,
+                      shrink: true,
+                      minW: 0,
+                      px: 4,
+                      py: 2,
+                      gap: 2,
+                      radius: 5,
+                      hover: "surface-hover",
+                      cursor: "pointer",
+                      help: `Vista previa de ${artifact.title}`,
+                      onPress: view.Handler(() => {
+                        if (callbacks?.onPreviewArtifact) {
+                          callbacks.onPreviewArtifact(artifact, snap.project.id, sessionId);
+                        } else {
+                          app.handleOpenContextTarget(
+                            artifact.path,
+                            "file",
+                            snap.project.directory,
+                            sessionId,
+                          );
+                        }
+                      }),
+                    },
+                    [
+                      ui.row({ w: "full", align: "center", gap: 6 }, [
+                        ui.icon("file-document", { size: 12, color: "icon-weak", shrink: false }),
+                        ui.text(artifact.title, {
+                          size: 12,
+                          weight: "medium",
+                          color: "text-strong",
+                          noWrap: true,
+                          truncate: true,
+                          grow: 1,
+                          shrink: true,
+                          minW: 0,
+                        }),
+                      ]),
+                      ...(artifact.summary
+                        ? [
+                            ui.text(artifact.summary, {
+                              size: 11,
+                              color: "text-weak",
+                              maxLines: 2,
+                            }),
+                          ]
+                        : []),
+                      ui.text(artifact.path, {
+                        size: 10,
+                        color: "text-weaker",
+                        mono: true,
+                        noWrap: true,
+                        truncate: true,
+                      }),
+                    ],
+                  ),
+                  ui.iconButton({
+                    icon: "open-file",
+                    size: "small",
+                    variant: "ghost",
+                    label: `Abrir ${artifact.title} en Workspace`,
+                    help: "Abrir archivo en Workspace",
+                    shrink: false,
+                    onPress: view.Handler(() =>
+                      app.handleOpenContextTarget(
+                        artifact.path,
+                        "file",
+                        snap.project.directory,
+                        sessionId,
+                      ),
+                    ),
                   }),
                 ],
               ),

@@ -2,8 +2,16 @@ import ui from "@opencode/ui";
 import { LABEL_MUTED, TEXT_FAINT } from "./helpers";
 import type { ProjectsApp } from "./types";
 
-export function registerSidebarSlot(ctx: WindowContext, app: ProjectsApp): void {
-  const { Sessions, Menu } = app.services;
+export interface SidebarCallbacks {
+  onOpenMissionControl?: () => void;
+}
+
+export function registerSidebarSlot(
+  ctx: WindowContext,
+  app: ProjectsApp,
+  callbacks?: SidebarCallbacks,
+): void {
+  const { Sessions, Menu, Layout } = app.services;
 
   ctx.AddSlot({
     id: "projects-sidebar",
@@ -15,22 +23,65 @@ export function registerSidebarSlot(ctx: WindowContext, app: ProjectsApp): void 
       const activeProjectId = routedId
         ? app.snapshotsBySession.get(routedId)?.project.id
         : undefined;
+      let totalWaiting = 0;
+      for (const project of projects) {
+        totalWaiting += Math.max(0, project.waitingCount);
+      }
+
+      const openMissionControl = (): void => {
+        if (callbacks?.onOpenMissionControl) {
+          callbacks.onOpenMissionControl();
+        } else {
+          Layout.OpenPanel("mission-control");
+        }
+      };
 
       return view.Memo(
         "sidebar-projects",
-        `${app.changed.Version()}:${projects.length}:${activeProjectId ?? ""}`,
+        `${app.changed.Version()}:${projects.length}:${totalWaiting}:${activeProjectId ?? ""}`,
         () =>
           ui.col({ w: "full", px: 8, py: 6, gap: 3 }, [
             ui.row({ w: "full", align: "center", justify: "between", px: 4, pb: 2 }, [
               ui.text("Proyectos", LABEL_MUTED),
-              ui.iconButton({
-                icon: "plus",
-                size: "small",
-                variant: "ghost",
-                label: "Nuevo proyecto",
-                help: "Nuevo proyecto",
-                onPress: view.Handler(() => app.openNewProjectDialog()),
-              }),
+              ui.row({ align: "center", gap: 2, shrink: false }, [
+                totalWaiting > 0
+                  ? ui.row(
+                      {
+                        key: "sidebar-mission-control",
+                        align: "center",
+                        gap: 4,
+                        px: 5,
+                        py: 2,
+                        radius: 5,
+                        hover: "surface-hover",
+                        press: "surface-press",
+                        cursor: "pointer",
+                        help: `Abrir Mission Control (${totalWaiting} esperando)`,
+                        onPress: view.Handler(openMissionControl),
+                      },
+                      [
+                        ui.icon("dot-grid", { size: 12, color: "icon-weak" }),
+                        ui.badge({ text: String(totalWaiting), variant: "warning" }),
+                      ],
+                    )
+                  : ui.iconButton({
+                      key: "sidebar-mission-control",
+                      icon: "dot-grid",
+                      size: "small",
+                      variant: "ghost",
+                      label: "Mission Control",
+                      help: "Abrir Mission Control",
+                      onPress: view.Handler(openMissionControl),
+                    }),
+                ui.iconButton({
+                  icon: "plus",
+                  size: "small",
+                  variant: "ghost",
+                  label: "Nuevo proyecto",
+                  help: "Nuevo proyecto",
+                  onPress: view.Handler(() => app.openNewProjectDialog()),
+                }),
+              ]),
             ]),
             ...(projects.length === 0
               ? [ui.box({ px: 6, py: 4 }, [ui.text("Sin proyectos", TEXT_FAINT)])]

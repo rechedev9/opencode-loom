@@ -94,6 +94,7 @@ export const ProjectsRpc = Rpc.define({
             additionalProperties: false,
           },
           allowCrossProjectMessaging: { type: "boolean" },
+          maxConcurrentThreads: { type: "number" },
         },
         required: ["projectID"],
         additionalProperties: false,
@@ -144,6 +145,7 @@ export const ProjectsRpc = Rpc.define({
           branch: { type: "string" },
           model: { type: "string" },
           tier: { type: "string", enum: ["fast", "standard", "heavy"] },
+          dependsOn: { type: "array", items: { type: "string" } },
         },
         required: ["projectID", "title", "prompt"],
         additionalProperties: false,
@@ -785,6 +787,152 @@ export const ProjectsRpc = Rpc.define({
           type: "object",
           properties: { reason: { type: "string" } },
           required: ["reason"],
+          additionalProperties: false,
+        },
+      },
+    },
+    getWorkspaceOverview: {
+      input: emptyInputSchema,
+      output: {
+        type: "object",
+        properties: {
+          totalProjects: { type: "number" },
+          totalWorking: { type: "number" },
+          totalWaiting: { type: "number" },
+          totalReview: { type: "number" },
+          totalQueued: { type: "number" },
+          totalSnoozed: { type: "number" },
+          projects: { type: "array", items: anyObjectSchema },
+          attentionThreads: { type: "array", items: anyObjectSchema },
+        },
+        required: [
+          "totalProjects",
+          "totalWorking",
+          "totalWaiting",
+          "totalReview",
+          "totalQueued",
+          "totalSnoozed",
+          "projects",
+          "attentionThreads",
+        ],
+        additionalProperties: false,
+      },
+    },
+    snoozeThread: {
+      input: {
+        type: "object",
+        properties: {
+          threadID: { type: "string" },
+          durationMinutes: { type: "number" },
+          note: { type: "string" },
+        },
+        required: ["threadID", "durationMinutes"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          thread: anyObjectSchema,
+        },
+        required: ["thread"],
+        additionalProperties: false,
+      },
+      errors: {
+        not_found: {
+          type: "object",
+          properties: { threadID: { type: "string" } },
+          required: ["threadID"],
+          additionalProperties: false,
+        },
+        invalid_input: {
+          type: "object",
+          properties: { reason: { type: "string" } },
+          required: ["reason"],
+          additionalProperties: false,
+        },
+      },
+    },
+    unsnoozeThread: {
+      input: {
+        type: "object",
+        properties: {
+          threadID: { type: "string" },
+        },
+        required: ["threadID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          thread: anyObjectSchema,
+        },
+        required: ["thread"],
+        additionalProperties: false,
+      },
+      errors: {
+        not_found: {
+          type: "object",
+          properties: { threadID: { type: "string" } },
+          required: ["threadID"],
+          additionalProperties: false,
+        },
+      },
+    },
+    readArtifactContent: {
+      input: {
+        type: "object",
+        properties: {
+          projectID: { type: "string" },
+          artifactID: { type: "string" },
+        },
+        required: ["projectID", "artifactID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          artifact: anyObjectSchema,
+          content: { type: "string" },
+          truncated: { type: "boolean" },
+          missing: { type: "boolean" },
+        },
+        required: ["artifact", "content", "truncated", "missing"],
+        additionalProperties: false,
+      },
+      errors: {
+        not_found: {
+          type: "object",
+          properties: {
+            projectID: { type: "string" },
+            artifactID: { type: "string" },
+          },
+          additionalProperties: false,
+        },
+      },
+    },
+    exportProjectHandoff: {
+      input: {
+        type: "object",
+        properties: {
+          projectID: { type: "string" },
+        },
+        required: ["projectID"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          markdown: { type: "string" },
+          suggestedFilename: { type: "string" },
+        },
+        required: ["markdown", "suggestedFilename"],
+        additionalProperties: false,
+      },
+      errors: {
+        not_found: {
+          type: "object",
+          properties: { projectID: { type: "string" } },
+          required: ["projectID"],
           additionalProperties: false,
         },
       },

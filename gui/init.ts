@@ -25,26 +25,33 @@ import {
   parseProjectUsagePayload,
   parseTimelineMessages,
   parseTimelineTodos,
+  parseWorkspaceOverview,
   extractPendingPermissions,
   mergePermissions,
   resolveTargetPath,
   unwrapRpc,
 } from "./helpers";
+import { renderArtifactPreview } from "./artifact-viewer";
 import { registerMessageFooterSlot } from "./footer";
+import { renderMissionControlView } from "./mission-control";
 import { registerProjectHeaderSlot, registerSidebarSlot } from "./sidebar";
 import {
   registerNewThreadDialog,
   renderThreadDetail,
   renderThreadsList,
+  type ThreadViewActions,
 } from "./thread-view";
 import {
   registerContextDialogs,
   renderAutomationsTab,
   renderContextTab,
+  type ContextViewCallbacks,
 } from "./context-view";
 import { registerProjectSettingsDialog } from "./settings";
 import { PROJECT_TEMPLATES, type ProjectTemplateId } from "./templates";
 import type {
+  ArtifactPreviewState,
+  ArtifactRecord,
   AutomationsState,
   ContextItem,
   ContextItemAddKind,
@@ -58,8 +65,8 @@ import type {
   ThreadRecord,
   ThreadStatus,
   ThreadTimelineState,
-  ThreadViewCallbacks,
   ThreadViewTab,
+  WorkspaceOverview,
 } from "./types";
 
 export default plugin.defineWindow((ctx) => {
@@ -148,12 +155,24 @@ export default plugin.defineWindow((ctx) => {
   let addingMemory = false;
   let memoryBusyKey: string | null = null;
 
+  // Mission Control & Artifact preview state
+  let missionControlOverview: WorkspaceOverview | null = null;
+  let missionControlLoading = false;
+  let missionControlError: string | null = null;
+  let missionControlRevision = 0;
+  let artifactPreview: ArtifactPreviewState | null = null;
+  let artifactPreviewProjectId: string | null = null;
+  let artifactPreviewSessionId: string | null = null;
+  let artifactPreviewRevision = 0;
+
   const openGroups: Record<string, boolean> = {
     waiting_on_you: true,
     ready_for_review: true,
     working: true,
     landing: true,
+    queued: true,
     idle: true,
+    snoozed: false,
     resolved: false,
   };
 
@@ -174,6 +193,7 @@ export default plugin.defineWindow((ctx) => {
   const settingsTierFastEditor = ctx.CreateEditor("");
   const settingsTierStandardEditor = ctx.CreateEditor("");
   const settingsTierHeavyEditor = ctx.CreateEditor("");
+  const settingsMaxConcurrentEditor = ctx.CreateEditor("0");
   const memoryKeyEditor = ctx.CreateEditor("");
   const memoryContentEditor = ctx.CreateEditor("");
 
@@ -569,6 +589,8 @@ export default plugin.defineWindow((ctx) => {
   function openProject(project: ProjectSummary): void {
     const remembered = selectedThreadByProject.get(project.id) ?? null;
     selectedThreadId = remembered;
+    artifactPreview = null;
+    artifactPreviewProjectId = null;
     Tabs.Open({ sessionId: project.coordinatorSessionID, focus: true });
     Layout.OpenPanel("overview");
     ensureLiveElapsedTicker();
@@ -583,6 +605,8 @@ export default plugin.defineWindow((ctx) => {
   function selectThread(thread: ThreadRecord): void {
     selectedThreadId = thread.id;
     selectedThreadByProject.set(thread.projectID, thread.id);
+    artifactPreview = null;
+    artifactPreviewProjectId = null;
     threadSubTab = "chat";
     replyEditor.SetText("");
     ensureLiveElapsedTicker();
@@ -599,6 +623,8 @@ export default plugin.defineWindow((ctx) => {
     activeTab = "threads";
     selectedThreadId = thread.id;
     selectedThreadByProject.set(thread.projectID, thread.id);
+    artifactPreview = null;
+    artifactPreviewProjectId = null;
     threadSubTab = "chat";
     replyEditor.SetText("");
     Layout.OpenPanel("overview");
@@ -715,6 +741,11 @@ export default plugin.defineWindow((ctx) => {
     settingsTierFastEditor.SetText(tiers.fast ?? "");
     settingsTierStandardEditor.SetText(tiers.standard ?? "");
     settingsTierHeavyEditor.SetText(tiers.heavy ?? "");
+    settingsMaxConcurrentEditor.SetText(
+      snap.project.maxConcurrentThreads !== undefined
+        ? String(snap.project.maxConcurrentThreads)
+        : "0",
+    );
     settingsPinned = snap.project.pinned;
     settingsPaused = snap.project.paused;
     settingsCrossProject = Boolean(snap.project.allowCrossProjectMessaging);
@@ -1611,6 +1642,18 @@ export default plugin.defineWindow((ctx) => {
     const tierFast = settingsTierFastEditor.Text().trim();
     const tierStandard = settingsTierStandardEditor.Text().trim();
     const tierHeavy = settingsTierHeavyEditor.Text().trim();
+    const rawMaxConcurrent = settingsMaxConcurrentEditor.Text().trim();
+    const parsedMaxConcurrent = rawMaxConcurrent === "" ? 0 : Number(rawMaxConcurrent);
+    if (!Number.isFinite(parsedMaxConcurrent) || parsedMaxConcurrent < 0) {
+      savingSettings = false;
+      changed.Fire();
+      Toast.Show({
+        title: "Máx. hilos simultáneos debe ser un número mayor o igual a 0",
+        variant: "error",
+      });
+      return;
+    }
+    const maxConcurrentThreads = Math.floor(parsedMaxConcurrent);
 
     task.spawn(async () => {
       try {
@@ -1629,6 +1672,7 @@ export default plugin.defineWindow((ctx) => {
             heavy: tierHeavy,
           },
           allowCrossProjectMessaging: settingsCrossProject,
+          maxConcurrentThreads,
         });
 
         // Graceful fallback if connected to an older backend schema.
@@ -1933,8 +1977,215 @@ export default plugin.defineWindow((ctx) => {
     });
   }
 
-  const threadViewCallbacks: ThreadViewCallbacks = {
+  function loadWorkspaceOverview(silent = false): void {
+    if (missionControlLoading) return;
+    missionControlLoading = true;
+    if (!silent) {
+      missionControlError = null;
+    }
+    missionControlRevision += 1;
+    changed.Fire();
+
+    task.spawn(async () => {
+      try {
+        const res = await Server.RpcAsync<unknown>("projects", "getWorkspaceOverview", {});
+        if (!res.ok) {
+          missionControlError =
+            res.error ?? `Error ${res.status} al cargar Mission Control`;
+        } else {
+          const payload = unwrapRpc(res.json);
+          missionControlOverview = parseWorkspaceOverview(payload);
+          missionControlError = null;
+        }
+      } catch (err) {
+        missionControlError = String(err);
+      } finally {
+        missionControlLoading = false;
+        missionControlRevision += 1;
+        changed.Fire();
+      }
+    });
+  }
+
+  function openMissionControl(): void {
+    Layout.OpenPanel("mission-control");
+    loadWorkspaceOverview(false);
+  }
+
+  function openArtifactPreview(
+    artifact: ArtifactRecord,
+    projectID: string,
+    sessionId: string,
+  ): void {
+    artifactPreviewProjectId = projectID;
+    artifactPreviewSessionId = sessionId;
+    artifactPreview = {
+      artifact,
+      content: "",
+      truncated: false,
+      missing: false,
+      loading: true,
+      error: null,
+    };
+    artifactPreviewRevision += 1;
+    changed.Fire();
+
+    task.spawn(async () => {
+      try {
+        const res = await Server.RpcAsync<unknown>("projects", "readArtifactContent", {
+          projectID,
+          artifactID: artifact.id,
+        });
+        if (!artifactPreview || artifactPreview.artifact.id !== artifact.id) {
+          return;
+        }
+        if (!res.ok) {
+          artifactPreview = {
+            artifact,
+            content: "",
+            truncated: false,
+            missing: res.status === 404,
+            loading: false,
+            error: res.status === 404 ? null : (res.error ?? `Error ${res.status}`),
+          };
+        } else {
+          const payload = unwrapRpc(res.json);
+          const content = getString(payload, "content") ?? "";
+          const truncated = getBool(payload, "truncated") ?? false;
+          const missing = getBool(payload, "missing") ?? false;
+          artifactPreview = {
+            artifact,
+            content,
+            truncated,
+            missing,
+            loading: false,
+            error: null,
+          };
+        }
+      } catch (err) {
+        if (!artifactPreview || artifactPreview.artifact.id !== artifact.id) {
+          return;
+        }
+        artifactPreview = {
+          artifact,
+          content: "",
+          truncated: false,
+          missing: false,
+          loading: false,
+          error: String(err),
+        };
+      } finally {
+        artifactPreviewRevision += 1;
+        changed.Fire();
+      }
+    });
+  }
+
+  function handleExportHandoff(projectID: string): void {
+    task.spawn(async () => {
+      const res = await Server.RpcAsync<unknown>("projects", "exportProjectHandoff", {
+        projectID,
+      });
+      if (!res.ok) {
+        Toast.Show({
+          title: res.error ?? "No se pudo exportar HANDOFF.md",
+          variant: "error",
+        });
+        return;
+      }
+      const payload = unwrapRpc(res.json);
+      const markdown = getString(payload, "markdown") ?? "";
+      const suggestedFilename = getString(payload, "suggestedFilename") ?? "HANDOFF.md";
+      System.CopyText(markdown);
+      Toast.Show({
+        title: `${suggestedFilename} copiado al portapapeles`,
+        variant: "success",
+      });
+      artifactPreviewProjectId = projectID;
+      artifactPreviewSessionId = Sessions.Routed()?.id ?? null;
+      artifactPreview = {
+        artifact: {
+          id: `handoff-${projectID}`,
+          title: suggestedFilename,
+          path: "",
+          summary: "Resumen de relevo exportado del proyecto",
+          createdAt: Date.now(),
+        },
+        content: markdown,
+        truncated: false,
+        missing: false,
+        loading: false,
+        error: null,
+      };
+      artifactPreviewRevision += 1;
+      changed.Fire();
+    });
+  }
+
+  function handleSnoozeThread(
+    threadID: string,
+    durationMinutes: number,
+    sessionId?: string,
+  ): void {
+    task.spawn(async () => {
+      const res = await Server.RpcAsync<unknown>("projects", "snoozeThread", {
+        threadID,
+        durationMinutes,
+      });
+      if (!res.ok) {
+        Toast.Show({
+          title: res.error ?? "No se pudo posponer el hilo",
+          variant: "error",
+        });
+        return;
+      }
+      const payload = unwrapRpc(res.json);
+      const rawThread = getProp(payload, "thread");
+      if (rawThread) {
+        applyThreadSnapshotUpdate(threadID, rawThread);
+      }
+      const label =
+        durationMinutes >= 60
+          ? `Hilo pospuesto ${Math.round(durationMinutes / 60)}h`
+          : `Hilo pospuesto ${durationMinutes} min`;
+      Toast.Show({ title: label, variant: "success" });
+      refreshAll(sessionId ?? Sessions.Routed()?.id);
+    });
+  }
+
+  function handleUnsnoozeThread(threadID: string, sessionId?: string): void {
+    task.spawn(async () => {
+      const res = await Server.RpcAsync<unknown>("projects", "unsnoozeThread", {
+        threadID,
+      });
+      if (!res.ok) {
+        Toast.Show({
+          title: res.error ?? "No se pudo despertar el hilo",
+          variant: "error",
+        });
+        return;
+      }
+      const payload = unwrapRpc(res.json);
+      const rawThread = getProp(payload, "thread");
+      if (rawThread) {
+        applyThreadSnapshotUpdate(threadID, rawThread);
+      }
+      Toast.Show({ title: "Hilo reactivado", variant: "success" });
+      refreshAll(sessionId ?? Sessions.Routed()?.id);
+    });
+  }
+
+  const threadViewCallbacks: ThreadViewActions = {
     onRefreshPrStatus: handleRefreshPrStatus,
+    onSnoozeForMinutes: (threadId, minutes) =>
+      handleSnoozeThread(threadId, minutes, Sessions.Routed()?.id),
+    onUnsnoozeById: (threadId) => handleUnsnoozeThread(threadId, Sessions.Routed()?.id),
+    onPreviewArtifact: openArtifactPreview,
+  };
+
+  const contextViewCallbacks: ContextViewCallbacks = {
+    onPreviewArtifact: openArtifactPreview,
+    onExportHandoff: handleExportHandoff,
   };
 
   const app: ProjectsApp = {
@@ -2124,6 +2375,9 @@ export default plugin.defineWindow((ctx) => {
 
   Server.OnEvent("rpc.projects.", { allServers: true }).Connect((event) => {
     refreshAll();
+    if (missionControlOverview !== null) {
+      loadWorkspaceOverview(true);
+    }
     const evProjectId = getString(event.data, "projectID");
     if (evProjectId) {
       const routedId = Sessions.Routed()?.id;
@@ -2246,6 +2500,8 @@ export default plugin.defineWindow((ctx) => {
   Sessions.RoutedChanged.Connect((session) => {
     const snap = session?.id ? snapshotsBySession.get(session.id) : undefined;
     selectedThreadId = snap ? (selectedThreadByProject.get(snap.project.id) ?? null) : null;
+    artifactPreview = null;
+    artifactPreviewProjectId = null;
     ensureLiveElapsedTicker();
     refreshAll(session?.id);
   });
@@ -2273,6 +2529,16 @@ export default plugin.defineWindow((ctx) => {
     run: () => {
       Layout.TogglePanel("overview");
       refreshAll();
+    },
+  });
+
+  ctx.AddCommand({
+    id: "mission-control",
+    title: "Proyectos: Abrir Mission Control",
+    bind: "mod+shift+m",
+    run: () => {
+      Layout.TogglePanel("mission-control");
+      loadWorkspaceOverview(false);
     },
   });
 
@@ -2500,10 +2766,94 @@ export default plugin.defineWindow((ctx) => {
   // Register modular dialogs & slots
   registerNewThreadDialog(ctx, app);
   registerContextDialogs(ctx, app);
-  registerProjectSettingsDialog(ctx, app);
-  registerSidebarSlot(ctx, app);
+  registerProjectSettingsDialog(ctx, app, {
+    maxConcurrentEditor: settingsMaxConcurrentEditor,
+  });
+  registerSidebarSlot(ctx, app, {
+    onOpenMissionControl: openMissionControl,
+  });
   registerProjectHeaderSlot(ctx, app);
   registerMessageFooterSlot(ctx, app);
+
+  // Mission Control panel (global workspace overview)
+  ctx.AddPanel({
+    id: "mission-control",
+    title: "Mission Control",
+    description: "Resumen global de proyectos, atención requerida, colas y hilos pospuestos",
+    icon: "window-analytics",
+    width: 400,
+    enabled: true,
+    tabTitle: () => {
+      void changed.Version();
+      let totalWaiting = 0;
+      if (missionControlOverview) {
+        totalWaiting = missionControlOverview.totalWaiting;
+      } else {
+        for (const project of projects) {
+          totalWaiting += Math.max(0, project.waitingCount);
+        }
+      }
+      return totalWaiting > 0 ? `Mission Control (${totalWaiting})` : "Mission Control";
+    },
+    onFocus: () => {
+      loadWorkspaceOverview(missionControlOverview !== null);
+    },
+    render: (view, props) => {
+      const version = changed.Version();
+      const routedId = Sessions.Routed()?.id ?? props.sessionId;
+      const activeProjectId = routedId
+        ? (snapshotsBySession.get(routedId)?.project.id ?? null)
+        : null;
+      if (!missionControlOverview && !missionControlLoading && !missionControlError) {
+        loadWorkspaceOverview(false);
+      }
+
+      return view.Memo(
+        "mission-control-panel",
+        `${version}:${missionControlRevision}:${missionControlLoading}:${missionControlError ?? ""}:${activeProjectId ?? ""}`,
+        () =>
+          renderMissionControlView(
+            view,
+            {
+              overview: missionControlOverview,
+              loading: missionControlLoading,
+              error: missionControlError,
+              activeProjectID: activeProjectId,
+            },
+            {
+              onRefresh: () => loadWorkspaceOverview(false),
+              onNewProject: () => openNewProjectDialog(),
+              onOpenAttentionThread: (projectID, thread) => {
+                const snap = snapshotsByProject.get(projectID);
+                if (snap) {
+                  openThreadInPanel(thread);
+                  return;
+                }
+                task.spawn(async () => {
+                  const res = await Server.RpcAsync<unknown>("projects", "getProject", {
+                    projectID,
+                  });
+                  if (res.ok) {
+                    const payload = unwrapRpc(res.json);
+                    const rawSnap = getProp(payload, "snapshot");
+                    if (isProjectSnapshot(rawSnap)) {
+                      storeSnapshot(rawSnap);
+                      openThreadInPanel(thread);
+                      return;
+                    }
+                  }
+                  Toast.Show({
+                    title: "No se pudo abrir el hilo seleccionado",
+                    variant: "error",
+                  });
+                });
+              },
+              onOpenProject: (project) => openProject(project),
+            },
+          ),
+      );
+    },
+  });
 
   // Right panel: Hilos | Contexto | Programadas + Embedded Thread Detail (Chat | Cambios)
   ctx.AddPanel({
@@ -2549,9 +2899,13 @@ export default plugin.defineWindow((ctx) => {
         ? `${autoState.loading}:${autoState.loaded}:${autoState.disabled}:${autoState.items.length}:${autoState.error ?? ""}`
         : "";
 
+      const previewKey = artifactPreview
+        ? `${artifactPreviewRevision}:${artifactPreview.artifact.id}:${artifactPreview.loading}:${artifactPreview.missing}:${artifactPreview.error ?? ""}`
+        : "none";
+
       return view.Memo(
         "overview-panel",
-        `${props.sessionId}:${activeTab}:${threadSubTab}:${activeSelectedId ?? ""}:${filterEditor.Version()}:${replyEditor.Version()}:${version}:${timelineRevision}:${modelsCatalogVersion}:${diffRevision}:${workingTick}:${projects.length}:${loading}:${sendingReply}:${cleaningMode ?? ""}:${settingModelThreadId ?? ""}:${deletingThreadId ?? ""}:${removingContextId ?? ""}:${deletingAutomationId ?? ""}:${autoKey}:${pendingPermissionBusy.size}:${lastError ?? ""}`,
+        `${props.sessionId}:${activeTab}:${threadSubTab}:${activeSelectedId ?? ""}:${previewKey}:${filterEditor.Version()}:${replyEditor.Version()}:${version}:${timelineRevision}:${modelsCatalogVersion}:${diffRevision}:${workingTick}:${projects.length}:${loading}:${sendingReply}:${cleaningMode ?? ""}:${settingModelThreadId ?? ""}:${deletingThreadId ?? ""}:${removingContextId ?? ""}:${deletingAutomationId ?? ""}:${autoKey}:${pendingPermissionBusy.size}:${lastError ?? ""}`,
         () => {
           // Non-project session fallback
           if (!snap) {
@@ -2643,6 +2997,45 @@ export default plugin.defineWindow((ctx) => {
                 ],
               ),
             ]);
+          }
+
+          // Embedded artifact / handoff preview
+          if (
+            artifactPreview &&
+            (!artifactPreviewProjectId || artifactPreviewProjectId === snap.project.id)
+          ) {
+            const currentPreview = artifactPreview;
+            return renderArtifactPreview(view, currentPreview, {
+              onBack: () => {
+                artifactPreview = null;
+                artifactPreviewProjectId = null;
+                artifactPreviewRevision += 1;
+                changed.Fire();
+              },
+              onCopy: (content) => {
+                System.CopyText(content);
+                Toast.Show({
+                  title: "Contenido copiado al portapapeles",
+                  variant: "success",
+                });
+              },
+              onOpenFile: (art) => {
+                if (art.path) {
+                  handleOpenContextTarget(
+                    art.path,
+                    "file",
+                    snap.project.directory,
+                    artifactPreviewSessionId || props.sessionId,
+                  );
+                } else if (currentPreview.content) {
+                  System.CopyText(currentPreview.content);
+                  Toast.Show({
+                    title: "Contenido copiado al portapapeles",
+                    variant: "success",
+                  });
+                }
+              },
+            });
           }
 
           // Embedded thread view (Chat | Cambios)
@@ -2842,9 +3235,22 @@ export default plugin.defineWindow((ctx) => {
                     ]
                   : []),
                 ...(activeTab === "threads"
-                  ? renderThreadsList(view, app, snap, filterText, props.sessionId)
+                  ? renderThreadsList(
+                      view,
+                      app,
+                      snap,
+                      filterText,
+                      props.sessionId,
+                      threadViewCallbacks,
+                    )
                   : activeTab === "context"
-                    ? renderContextTab(view, app, snap, props.sessionId)
+                    ? renderContextTab(
+                        view,
+                        app,
+                        snap,
+                        props.sessionId,
+                        contextViewCallbacks,
+                      )
                     : renderAutomationsTab(view, app, snap)),
               ],
             ),

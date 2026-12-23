@@ -2,6 +2,19 @@
 
 All notable changes to `opencode-loom` are documented in this file.
 
+## [0.6.0] - 2026-12-23
+
+### Added
+- **Global Mission Control (`/loom-inbox`):** a unified inbox across every project listing threads that need attention, powered by `getWorkspaceOverview` and the `project_workspace_overview` tool, available in both the Desktop GUI and the TUI.
+- **Concurrency queue & thread dependencies:** per-project `maxConcurrentThreads` limits how many threads run at once (extra threads queue and start as slots free), and `dependsOn` lets a thread wait for its prerequisite threads before starting.
+- **Shared-directory collision guard:** when threads work in the shared directory (`isolate: false`), overlapping file edits are detected and guarded against so parallel agents do not clobber each other.
+- **Snooze & reminders:** `snoozeThread` / `project_snooze_thread` defer a thread and reschedule attention with a reminder.
+- **Rate-limit detection:** the event loop detects HTTP `429` responses, backs off, and retries instead of failing the thread.
+- **Embedded artifact viewer:** `readArtifactContent` reads saved thread deliverables inline in the GUI.
+- **Handoff export (`HANDOFF.md`):** `exportProjectHandoff` and the TUI command **Loom: Exportar handoff** (`/loom-handoff`) generate a portable `HANDOFF.md` summary of the project state, active threads, and pending decisions.
+- **TUI v0.6 commands:** **Loom: Mission Control (`/loom-inbox`)** and **Loom: Exportar handoff (`/loom-handoff`)** added to the OpenCode Loom command palette.
+- **v0.6 docs:** README, CHANGELOG, and `docs/architecture.md` updated for Mission Control, concurrency/dependencies, collision guards, snooze/rate limits, artifact viewer, and handoff export.
+
 ## [0.5.0] - 2026-12-23
 
 ### Added

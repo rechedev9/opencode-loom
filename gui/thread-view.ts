@@ -6,6 +6,7 @@ import {
   TEXT_HINT,
   emptyTimelineState,
   extractPendingPermissions,
+  formatCountdown,
   formatElapsedTime,
   formatModelRef,
   formatPrBadgeText,
@@ -19,6 +20,7 @@ import {
   statusIcon,
 } from "./helpers";
 import type {
+  FileCollisionWarning,
   ModelTier,
   PendingPermission,
   ProjectSnapshot,
@@ -28,6 +30,96 @@ import type {
   ThreadViewCallbacks,
   TimelineTodo,
 } from "./types";
+
+export interface ThreadViewActions extends ThreadViewCallbacks {
+  onSnoozeForMinutes?: (threadId: string, minutes: number) => void;
+  onUnsnoozeById?: (threadId: string) => void;
+}
+
+function formatSnoozedUntilLabel(snoozedUntil?: number): string {
+  if (!snoozedUntil || !Number.isFinite(snoozedUntil)) return "Pospuesto";
+  const d = new Date(snoozedUntil);
+  const hh = d.getHours();
+  const mm = d.getMinutes();
+  const timeStr = `${hh < 10 ? `0${hh}` : String(hh)}:${mm < 10 ? `0${mm}` : String(mm)}`;
+  const countdown = formatCountdown(snoozedUntil);
+  return countdown && countdown !== "ahora"
+    ? `Pospuesto hasta ${timeStr} (${countdown})`
+    : `Pospuesto hasta ${timeStr}`;
+}
+
+function formatQueuedLabel(thread: ThreadRecord, allThreads: ThreadRecord[]): string {
+  const deps = thread.dependsOn ?? [];
+  if (deps.length === 0) return "En cola esperando turno";
+  const names = deps.map((depId) => {
+    const match = allThreads.find((t) => t.id === depId);
+    return match ? match.title : depId;
+  });
+  return `En cola · esperando a: ${names.join(", ")}`;
+}
+
+function renderCollisionsBanner(collisions: FileCollisionWarning[], threadId: string): UiNode {
+  return ui.frame(
+    {
+      key: `collisions-${threadId}`,
+      direction: "col",
+      w: "full",
+      px: 10,
+      py: 7,
+      gap: 4,
+      radius: 6,
+      fill: "status-warning-bg",
+      border: "border-weak",
+      borderWidth: 1,
+    },
+    [
+      ui.row({ align: "center", gap: 6 }, [
+        ui.icon("warning", { size: 12, tone: "warning", shrink: false }),
+        ui.text(
+          collisions.length === 1
+            ? "Colisión de archivo detectada"
+            : `${collisions.length} colisiones de archivos detectadas`,
+          {
+            size: 11,
+            weight: "semibold",
+            color: "status-warning",
+          },
+        ),
+      ]),
+      ...collisions.map((col, idx) =>
+        ui.row(
+          {
+            key: `collision-${threadId}-${idx}-${col.otherThreadID}`,
+            w: "full",
+            align: "center",
+            justify: "between",
+            gap: 6,
+          },
+          [
+            ui.text(col.filePath, {
+              size: 11,
+              color: "text-strong",
+              mono: true,
+              noWrap: true,
+              truncate: true,
+              grow: 1,
+              shrink: true,
+              minW: 0,
+            }),
+            ui.text(`↔ ${col.otherThreadTitle}`, {
+              size: 11,
+              color: "status-danger",
+              noWrap: true,
+              truncate: true,
+              maxW: 160,
+              shrink: false,
+            }),
+          ],
+        ),
+      ),
+    ],
+  );
+}
 
 export function renderPermissionCard(
   view: View,
@@ -324,7 +416,7 @@ export function renderThreadDetail(
   snap: ProjectSnapshot,
   thread: ThreadRecord,
   sessionId: string,
-  callbacks?: ThreadViewCallbacks,
+  callbacks?: ThreadViewActions,
 ): UiNode {
   const { Server, Models, Menu, Links, Diff } = app.services;
   const { replyEditor } = app.editors;
@@ -616,6 +708,31 @@ export function renderThreadDetail(
             }
 
             items.push({ kind: "separator" });
+            if (thread.status !== "snoozed") {
+              items.push({
+                id: "snooze-30",
+                title: "Posponer 30 min",
+                icon: "clock",
+              });
+              items.push({
+                id: "snooze-120",
+                title: "Posponer 2 horas",
+                icon: "clock",
+              });
+              items.push({
+                id: "snooze-720",
+                title: "Posponer hasta mañana (12h)",
+                icon: "clock",
+              });
+            } else {
+              items.push({
+                id: "unsnooze",
+                title: "Despertar ahora",
+                icon: "refresh",
+              });
+            }
+
+            items.push({ kind: "separator" });
             items.push({
               id: "delete",
               title: "Borrar hilo",
@@ -654,6 +771,28 @@ export function renderThreadDetail(
                 subtitle: "Reabierto",
               });
               app.refreshAll(sessionId);
+            } else if (picked === "snooze-30" || picked === "snooze-120" || picked === "snooze-720") {
+              const minutes = picked === "snooze-30" ? 30 : picked === "snooze-120" ? 120 : 720;
+              if (callbacks?.onSnoozeForMinutes) {
+                callbacks.onSnoozeForMinutes(thread.id, minutes);
+              } else {
+                await Server.RpcAsync("projects", "snoozeThread", {
+                  threadID: thread.id,
+                  durationMinutes: minutes,
+                });
+                app.refreshAll(sessionId);
+              }
+            } else if (picked === "unsnooze") {
+              if (callbacks?.onUnsnoozeById) {
+                callbacks.onUnsnoozeById(thread.id);
+              } else if (callbacks?.onUnsnoozeThread) {
+                callbacks.onUnsnoozeThread(thread, sessionId);
+              } else {
+                await Server.RpcAsync("projects", "unsnoozeThread", {
+                  threadID: thread.id,
+                });
+                app.refreshAll(sessionId);
+              }
             } else if (picked === "delete") {
               app.handleDeleteThread(thread, sessionId);
             }
@@ -726,6 +865,133 @@ export function renderThreadDetail(
                         ui.text(thread.waitingReason, {
                           size: 11,
                           color: "text-strong",
+                          wrap: true,
+                          grow: 1,
+                          shrink: true,
+                          minW: 0,
+                        }),
+                      ],
+                    ),
+                  ]
+                : []),
+              ...(thread.collisions && thread.collisions.length > 0
+                ? [renderCollisionsBanner(thread.collisions, thread.id)]
+                : []),
+              ...(thread.rateLimitedUntil && thread.rateLimitedUntil > Date.now()
+                ? [
+                    ui.frame(
+                      {
+                        key: `rate-limit-${thread.id}`,
+                        direction: "row",
+                        w: "full",
+                        px: 10,
+                        py: 6,
+                        gap: 6,
+                        radius: 6,
+                        align: "center",
+                        fill: "status-warning-bg",
+                        border: "border-weak",
+                        borderWidth: 1,
+                      },
+                      [
+                        ui.icon("clock", { size: 12, tone: "warning", shrink: false }),
+                        ui.text(
+                          `Esperando reset de cuota... (${formatCountdown(thread.rateLimitedUntil)})`,
+                          {
+                            size: 11,
+                            color: "status-warning",
+                            wrap: true,
+                            grow: 1,
+                            shrink: true,
+                            minW: 0,
+                          },
+                        ),
+                      ],
+                    ),
+                  ]
+                : []),
+              ...(thread.status === "snoozed"
+                ? [
+                    ui.frame(
+                      {
+                        key: `snoozed-${thread.id}`,
+                        direction: "row",
+                        w: "full",
+                        px: 10,
+                        py: 7,
+                        gap: 6,
+                        radius: 6,
+                        align: "center",
+                        justify: "between",
+                        fill: "surface-1",
+                        border: "border-weak",
+                        borderWidth: 1,
+                      },
+                      [
+                        ui.row({ align: "center", gap: 6, grow: 1, shrink: true, minW: 0 }, [
+                          ui.icon("clock", { size: 12, color: "icon-weak", shrink: false }),
+                          ui.col({ grow: 1, shrink: true, minW: 0, gap: 1 }, [
+                            ui.text(formatSnoozedUntilLabel(thread.snoozedUntil), {
+                              size: 11,
+                              weight: "medium",
+                              color: "text-strong",
+                              wrap: true,
+                            }),
+                            ...(thread.snoozeNote
+                              ? [
+                                  ui.text(thread.snoozeNote, {
+                                    size: 10,
+                                    color: "text-weak",
+                                    wrap: true,
+                                  }),
+                                ]
+                              : []),
+                          ]),
+                        ]),
+                        ui.button({
+                          text: "Despertar ahora",
+                          size: "small",
+                          variant: "outline",
+                          onPress: view.Handler(() => {
+                            if (callbacks?.onUnsnoozeById) {
+                              callbacks.onUnsnoozeById(thread.id);
+                            } else if (callbacks?.onUnsnoozeThread) {
+                              callbacks.onUnsnoozeThread(thread, sessionId);
+                            } else {
+                              task.spawn(async () => {
+                                await Server.RpcAsync("projects", "unsnoozeThread", {
+                                  threadID: thread.id,
+                                });
+                                app.refreshAll(sessionId);
+                              });
+                            }
+                          }),
+                        }),
+                      ],
+                    ),
+                  ]
+                : []),
+              ...(thread.status === "queued"
+                ? [
+                    ui.frame(
+                      {
+                        key: `queued-${thread.id}`,
+                        direction: "row",
+                        w: "full",
+                        px: 10,
+                        py: 7,
+                        gap: 6,
+                        radius: 6,
+                        align: "center",
+                        fill: "surface-1",
+                        border: "border-weak",
+                        borderWidth: 1,
+                      },
+                      [
+                        ui.icon("bullet-list", { size: 12, color: "icon-weak", shrink: false }),
+                        ui.text(formatQueuedLabel(thread, snap.threads), {
+                          size: 11,
+                          color: "text-weak",
                           wrap: true,
                           grow: 1,
                           shrink: true,
@@ -951,6 +1217,7 @@ export function renderThreadsList(
   snap: ProjectSnapshot,
   filterText: string,
   sessionId: string,
+  callbacks?: ThreadViewActions,
 ): UiNode[] {
   const cleaningMode = app.getCleaningMode();
   const query = filterText.trim().toLowerCase();
@@ -965,6 +1232,60 @@ export function renderThreadsList(
     : snap.threads;
 
   const nodes: UiNode[] = [];
+
+  if (snap.project.artifacts.length > 0 && !query) {
+    nodes.push(
+      ui.col({ key: "threads-artifacts-strip", w: "full", gap: 5, pb: 4 }, [
+        ui.text(`Artefactos (${snap.project.artifacts.length})`, LABEL_MUTED),
+        ui.row({ w: "full", align: "center", gap: 5, wrap: true }, [
+          ...snap.project.artifacts.map((artifact) =>
+            ui.row(
+              {
+                key: `strip-artifact-${artifact.id}`,
+                align: "center",
+                gap: 5,
+                px: 8,
+                py: 3,
+                radius: 10,
+                fill: "surface-1",
+                hover: "surface-hover",
+                press: "surface-press",
+                border: "border-weak",
+                borderWidth: 1,
+                cursor: "pointer",
+                help: artifact.summary
+                  ? `${artifact.title} — ${artifact.summary}`
+                  : artifact.path,
+                onPress: view.Handler(() => {
+                  if (callbacks?.onPreviewArtifact) {
+                    callbacks.onPreviewArtifact(artifact, snap.project.id, sessionId);
+                  } else {
+                    app.handleOpenContextTarget(
+                      artifact.path,
+                      "file",
+                      snap.project.directory,
+                      sessionId,
+                    );
+                  }
+                }),
+              },
+              [
+                ui.icon("file-document", { size: 11, color: "icon-weak", shrink: false }),
+                ui.text(artifact.title, {
+                  size: 11,
+                  weight: "medium",
+                  color: "text-strong",
+                  noWrap: true,
+                  truncate: true,
+                  maxW: 165,
+                }),
+              ],
+            ),
+          ),
+        ]),
+      ]),
+    );
+  }
 
   for (const group of GROUP_ORDER) {
     const items = filteredThreads.filter((t) => t.status === group.status);
@@ -1037,7 +1358,17 @@ export function renderThreadsList(
                 extractPendingPermissions(thread),
                 cachedPerms,
               );
-              const subtitleText = thread.waitingReason ?? thread.subtitle;
+              const subtitleText =
+                thread.status === "snoozed"
+                  ? formatSnoozedUntilLabel(thread.snoozedUntil)
+                  : thread.status === "queued"
+                    ? formatQueuedLabel(thread, snap.threads)
+                    : thread.waitingReason ?? thread.subtitle;
+              const collisions = thread.collisions ?? [];
+              const firstCollision = collisions.length > 0 ? collisions[0] : undefined;
+              const isRateLimited = Boolean(
+                thread.rateLimitedUntil && thread.rateLimitedUntil > Date.now(),
+              );
               const prLabel =
                 thread.prNumber !== undefined
                   ? `#${thread.prNumber}`
@@ -1074,13 +1405,26 @@ export function renderThreadsList(
                             minW: 0,
                           }),
                         ]),
-                        ui.text(formatRelativeTime(thread.updatedAt), {
-                          size: 11,
-                          color: "text-weaker",
-                          tabular: true,
-                          noWrap: true,
-                          shrink: false,
-                        }),
+                        ui.row({ align: "center", gap: 5, shrink: false }, [
+                          ...(collisions.length > 0
+                            ? [
+                                ui.icon("warning", {
+                                  size: 11,
+                                  tone: "danger",
+                                  help: firstCollision
+                                    ? `Colisión en ${firstCollision.filePath} con ${firstCollision.otherThreadTitle}`
+                                    : "Colisión de archivos",
+                                }),
+                              ]
+                            : []),
+                          ui.text(formatRelativeTime(thread.updatedAt), {
+                            size: 11,
+                            color: "text-weaker",
+                            tabular: true,
+                            noWrap: true,
+                            shrink: false,
+                          }),
+                        ]),
                       ]),
                       ui.box({ pl: 20 }, [
                         ui.text(subtitleText, {
@@ -1093,6 +1437,44 @@ export function renderThreadsList(
                           truncate: true,
                         }),
                       ]),
+                      ...(isRateLimited && thread.rateLimitedUntil
+                        ? [
+                            ui.box({ pl: 20, pt: 1 }, [
+                              ui.row({ align: "center", gap: 4 }, [
+                                ui.icon("clock", { size: 10, tone: "warning", shrink: false }),
+                                ui.text(
+                                  `Esperando reset de cuota... (${formatCountdown(thread.rateLimitedUntil)})`,
+                                  {
+                                    size: 10,
+                                    color: "status-warning",
+                                    noWrap: true,
+                                    truncate: true,
+                                  },
+                                ),
+                              ]),
+                            ]),
+                          ]
+                        : []),
+                      ...(collisions.length > 0 && firstCollision
+                        ? [
+                            ui.box({ pl: 20, pt: 1 }, [
+                              ui.row({ align: "center", gap: 4 }, [
+                                ui.icon("warning", { size: 10, tone: "warning", shrink: false }),
+                                ui.text(
+                                  collisions.length === 1
+                                    ? `Colisión: ${firstCollision.filePath} (${firstCollision.otherThreadTitle})`
+                                    : `${collisions.length} colisiones: ${firstCollision.filePath} (${firstCollision.otherThreadTitle})`,
+                                  {
+                                    size: 10,
+                                    color: "status-warning",
+                                    noWrap: true,
+                                    truncate: true,
+                                  },
+                                ),
+                              ]),
+                            ]),
+                          ]
+                        : []),
                       ...(hasGitLine
                         ? [
                             ui.box({ pl: 20, pt: 1 }, [

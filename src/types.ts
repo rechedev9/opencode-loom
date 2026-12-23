@@ -3,8 +3,17 @@ export type ThreadStatus =
   | "ready_for_review"
   | "working"
   | "landing"
+  | "queued"
   | "idle"
+  | "snoozed"
   | "resolved";
+
+export interface FileCollisionWarning {
+  readonly filePath: string;
+  readonly otherThreadID: string;
+  readonly otherThreadTitle: string;
+  readonly detectedAt: number;
+}
 
 export type PrCheckStatus = "passing" | "failing" | "pending" | "unknown";
 
@@ -119,6 +128,13 @@ export interface ThreadRecord {
   readonly prInfo?: ThreadPrInfo;
   readonly model?: string;
   readonly tier?: ModelTier;
+  readonly isolate?: boolean;
+  readonly dependsOn?: readonly string[];
+  readonly snoozedUntil?: number;
+  readonly snoozeNote?: string;
+  readonly touchedFiles?: readonly string[];
+  readonly collisions?: readonly FileCollisionWarning[];
+  readonly rateLimitedUntil?: number;
   readonly launchedByMessageID?: string;
   readonly usage?: TokenCostSummary;
   readonly createdAt: number;
@@ -136,6 +152,7 @@ export interface ProjectRecord {
   readonly instructions: string;
   readonly pinned: boolean;
   readonly paused: boolean;
+  readonly maxConcurrentThreads?: number;
   readonly coordinatorModel?: ModelSelection;
   readonly threadModel?: ModelSelection;
   readonly modelTiers?: ProjectModelTiers;
@@ -160,6 +177,23 @@ export interface ProjectSummary {
   readonly reviewCount: number;
   readonly totalThreads: number;
   readonly updatedAt: number;
+}
+
+export interface AttentionThreadItem {
+  readonly projectID: string;
+  readonly projectName: string;
+  readonly thread: ThreadRecord;
+}
+
+export interface WorkspaceOverview {
+  readonly totalProjects: number;
+  readonly totalWorking: number;
+  readonly totalWaiting: number;
+  readonly totalReview: number;
+  readonly totalQueued: number;
+  readonly totalSnoozed: number;
+  readonly projects: readonly ProjectSummary[];
+  readonly attentionThreads: readonly AttentionThreadItem[];
 }
 
 export interface ProjectSnapshot {

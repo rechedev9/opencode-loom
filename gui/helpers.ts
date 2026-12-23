@@ -1,9 +1,11 @@
 import ui from "@opencode/ui";
 import type {
   ActiveStepInfo,
+  AttentionThreadItem,
   AutomationItem,
   AutomationsState,
   ContextItem,
+  FileCollisionWarning,
   GroupSpec,
   ModelTier,
   ModelTiersConfig,
@@ -21,6 +23,7 @@ import type {
   TimelineMessage,
   TimelineTodo,
   TodoStatus,
+  WorkspaceOverview,
 } from "./types";
 
 export const GROUP_ORDER: GroupSpec[] = [
@@ -28,7 +31,9 @@ export const GROUP_ORDER: GroupSpec[] = [
   { status: "ready_for_review", label: "Listos para revisar", defaultOpen: true },
   { status: "working", label: "Trabajando", defaultOpen: true },
   { status: "landing", label: "Integrando", defaultOpen: true },
+  { status: "queued", label: "En cola", defaultOpen: true },
   { status: "idle", label: "Inactivos", defaultOpen: true },
+  { status: "snoozed", label: "Pospuestos", defaultOpen: false },
   { status: "resolved", label: "Resueltos", defaultOpen: false },
 ];
 
@@ -81,7 +86,9 @@ export function isValidThreadStatus(value: unknown): value is ThreadStatus {
     value === "working" ||
     value === "landing" ||
     value === "idle" ||
-    value === "resolved"
+    value === "resolved" ||
+    value === "queued" ||
+    value === "snoozed"
   );
 }
 
@@ -169,6 +176,24 @@ export function formatElapsedTime(timestamp: number): string {
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
   return `${hours}h ${remMins < 10 ? `0${remMins}` : String(remMins)}m`;
+}
+
+export function formatCountdown(untilTimestamp: number): string {
+  if (!Number.isFinite(untilTimestamp)) return "";
+  const diffMs = untilTimestamp - Date.now();
+  if (diffMs <= 0) return "ahora";
+  const totalSec = Math.ceil(diffMs / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const totalMin = Math.floor(totalSec / 60);
+  if (totalMin < 60) return `${totalMin}m`;
+  const hours = Math.floor(totalMin / 60);
+  const remMins = totalMin % 60;
+  if (hours < 24) {
+    return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
+  }
+  const days = Math.floor(hours / 24);
+  const remHours = hours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
 }
 
 export function formatTokens(count: number): string {
@@ -580,6 +605,197 @@ export function getPrPillFill(prInfo?: ThreadPrInfo): SemanticToken {
   return "surface-1";
 }
 
+function parseStringArray(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const items: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry === "string" && entry.trim()) {
+      items.push(entry);
+    }
+  }
+  return items;
+}
+
+export function parseCollisions(raw: unknown): FileCollisionWarning[] {
+  if (!Array.isArray(raw)) return [];
+  const collisions: FileCollisionWarning[] = [];
+  for (const item of raw) {
+    if (typeof item !== "object" || item === null) continue;
+    const filePath = getString(item, "filePath");
+    const otherThreadID = getString(item, "otherThreadID");
+    if (!filePath || !otherThreadID) continue;
+    const otherThreadTitle = getString(item, "otherThreadTitle") ?? otherThreadID;
+    const detectedAt = getNumber(item, "detectedAt") ?? 0;
+    collisions.push({
+      filePath,
+      otherThreadID,
+      otherThreadTitle,
+      detectedAt,
+    });
+  }
+  return collisions;
+}
+
+export function parseProjectSummary(raw: unknown): ProjectSummary | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const id = getString(raw, "id");
+  if (!id) return null;
+  const name = getString(raw, "name") ?? id;
+  const goal = getString(raw, "goal") ?? "";
+  const directory = getString(raw, "directory") ?? "";
+  const coordinatorSessionID = getString(raw, "coordinatorSessionID") ?? "";
+  const pinned = getBool(raw, "pinned") ?? false;
+  const paused = getBool(raw, "paused") ?? false;
+  const waitingCount = getNumber(raw, "waitingCount") ?? 0;
+  const workingCount = getNumber(raw, "workingCount") ?? 0;
+  const reviewCount = getNumber(raw, "reviewCount") ?? 0;
+  const totalThreads = getNumber(raw, "totalThreads") ?? 0;
+  const updatedAt = getNumber(raw, "updatedAt") ?? 0;
+  return {
+    id,
+    name,
+    goal,
+    directory,
+    coordinatorSessionID,
+    pinned,
+    paused,
+    waitingCount,
+    workingCount,
+    reviewCount,
+    totalThreads,
+    updatedAt,
+  };
+}
+
+export function parseThreadRecord(
+  raw: unknown,
+  fallbackProjectID?: string,
+): ThreadRecord | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const id = getString(raw, "id");
+  const projectID = getString(raw, "projectID") ?? fallbackProjectID;
+  if (!id || !projectID) return null;
+  const sessionID = getString(raw, "sessionID") ?? "";
+  const title = getString(raw, "title") ?? id;
+  const goal = getString(raw, "goal") ?? "";
+  const rawStatus = getProp(raw, "status");
+  const status: ThreadStatus = isValidThreadStatus(rawStatus) ? rawStatus : "idle";
+  const subtitle = getString(raw, "subtitle") ?? "";
+  const waitingReason = getString(raw, "waitingReason");
+  const directory = getString(raw, "directory") ?? "";
+  const worktreeDirectory = getString(raw, "worktreeDirectory");
+  const branch = getString(raw, "branch");
+  const prUrl = getString(raw, "prUrl");
+  const prNumber = getNumber(raw, "prNumber");
+  const prInfo = parsePrInfo(getProp(raw, "prInfo"));
+  const modelRef = formatModelRef(getProp(raw, "model"));
+  const rawTier = getProp(raw, "tier");
+  const tier = isModelTier(rawTier) ? rawTier : undefined;
+  const launchedByMessageID = getString(raw, "launchedByMessageID");
+  const pendingPermission = getProp(raw, "pendingPermission");
+  const pendingPermissions = getArray(raw, "pendingPermissions");
+  const createdAt = getNumber(raw, "createdAt") ?? 0;
+  const updatedAt = getNumber(raw, "updatedAt") ?? createdAt;
+  const lastReportedSummary = getString(raw, "lastReportedSummary");
+  const dependsOn = parseStringArray(getProp(raw, "dependsOn"));
+  const snoozedUntil = getNumber(raw, "snoozedUntil");
+  const snoozeNote = getString(raw, "snoozeNote");
+  const touchedFiles = parseStringArray(getProp(raw, "touchedFiles"));
+  const rawCollisions = getProp(raw, "collisions");
+  const collisions =
+    rawCollisions !== undefined ? parseCollisions(rawCollisions) : undefined;
+  const rateLimitedUntil = getNumber(raw, "rateLimitedUntil");
+
+  return {
+    id,
+    projectID,
+    sessionID,
+    title,
+    goal,
+    status,
+    subtitle,
+    ...(waitingReason !== undefined ? { waitingReason } : {}),
+    directory,
+    ...(worktreeDirectory !== undefined ? { worktreeDirectory } : {}),
+    ...(branch !== undefined ? { branch } : {}),
+    ...(prUrl !== undefined ? { prUrl } : {}),
+    ...(prNumber !== undefined ? { prNumber } : {}),
+    ...(prInfo !== undefined ? { prInfo } : {}),
+    ...(modelRef ? { model: modelRef } : {}),
+    ...(tier !== undefined ? { tier } : {}),
+    ...(launchedByMessageID !== undefined ? { launchedByMessageID } : {}),
+    ...(pendingPermission !== undefined ? { pendingPermission } : {}),
+    ...(pendingPermissions !== undefined ? { pendingPermissions } : {}),
+    createdAt,
+    updatedAt,
+    ...(lastReportedSummary !== undefined ? { lastReportedSummary } : {}),
+    ...(dependsOn !== undefined ? { dependsOn } : {}),
+    ...(snoozedUntil !== undefined ? { snoozedUntil } : {}),
+    ...(snoozeNote !== undefined ? { snoozeNote } : {}),
+    ...(touchedFiles !== undefined ? { touchedFiles } : {}),
+    ...(collisions !== undefined && collisions.length > 0 ? { collisions } : {}),
+    ...(rateLimitedUntil !== undefined ? { rateLimitedUntil } : {}),
+  };
+}
+
+export function parseWorkspaceOverview(payload: unknown): WorkspaceOverview {
+  const root = getProp(payload, "overview") ?? payload;
+  const rawProjects = getArray(root, "projects") ?? [];
+  const projects: ProjectSummary[] = [];
+  const projectNameById = new Map<string, string>();
+  for (const item of rawProjects) {
+    const parsed = parseProjectSummary(item);
+    if (!parsed) continue;
+    projects.push(parsed);
+    projectNameById.set(parsed.id, parsed.name);
+  }
+
+  const rawAttention = getArray(root, "attentionThreads") ?? [];
+  const attentionThreads: AttentionThreadItem[] = [];
+  for (const item of rawAttention) {
+    if (typeof item !== "object" || item === null) continue;
+    const rawThread = getProp(item, "thread") ?? item;
+    const fallbackProjectID = getString(item, "projectID");
+    const thread = parseThreadRecord(rawThread, fallbackProjectID);
+    if (!thread) continue;
+    const projectID = fallbackProjectID ?? thread.projectID;
+    const projectName =
+      getString(item, "projectName") ?? projectNameById.get(projectID) ?? projectID;
+    attentionThreads.push({
+      projectID,
+      projectName,
+      thread,
+    });
+  }
+
+  let fallbackWorking = 0;
+  let fallbackWaiting = 0;
+  let fallbackReview = 0;
+  for (const proj of projects) {
+    fallbackWorking += proj.workingCount;
+    fallbackWaiting += proj.waitingCount;
+    fallbackReview += proj.reviewCount;
+  }
+
+  const totalProjects = getNumber(root, "totalProjects") ?? projects.length;
+  const totalWorking = getNumber(root, "totalWorking") ?? fallbackWorking;
+  const totalWaiting = getNumber(root, "totalWaiting") ?? fallbackWaiting;
+  const totalReview = getNumber(root, "totalReview") ?? fallbackReview;
+  const totalQueued = getNumber(root, "totalQueued") ?? 0;
+  const totalSnoozed = getNumber(root, "totalSnoozed") ?? 0;
+
+  return {
+    totalProjects,
+    totalWorking,
+    totalWaiting,
+    totalReview,
+    totalQueued,
+    totalSnoozed,
+    projects,
+    attentionThreads,
+  };
+}
+
 export function mergeThreadFromPayload(existing: ThreadRecord, raw: unknown): ThreadRecord {
   if (typeof raw !== "object" || raw === null) return existing;
   const nextStatusRaw = getProp(raw, "status");
@@ -599,6 +815,19 @@ export function mergeThreadFromPayload(existing: ThreadRecord, raw: unknown): Th
   const rawTier = getProp(raw, "tier");
   const tier = isModelTier(rawTier) ? rawTier : existing.tier;
   const modelRef = formatModelRef(getProp(raw, "model"));
+  const dependsOn = parseStringArray(getProp(raw, "dependsOn")) ?? existing.dependsOn;
+  const snoozedUntil =
+    getNumber(raw, "snoozedUntil") ??
+    (status === "snoozed" ? existing.snoozedUntil : undefined);
+  const snoozeNote =
+    getString(raw, "snoozeNote") ??
+    (status === "snoozed" ? existing.snoozeNote : undefined);
+  const touchedFiles = parseStringArray(getProp(raw, "touchedFiles")) ?? existing.touchedFiles;
+  const rawCollisions = getProp(raw, "collisions");
+  const collisions =
+    rawCollisions !== undefined ? parseCollisions(rawCollisions) : existing.collisions;
+  const rateLimitedUntil =
+    getNumber(raw, "rateLimitedUntil") ?? existing.rateLimitedUntil;
 
   return {
     ...existing,
@@ -620,6 +849,12 @@ export function mergeThreadFromPayload(existing: ThreadRecord, raw: unknown): Th
     launchedByMessageID,
     updatedAt,
     lastReportedSummary,
+    dependsOn,
+    snoozedUntil,
+    snoozeNote,
+    touchedFiles,
+    collisions,
+    rateLimitedUntil,
   };
 }
 
@@ -839,10 +1074,27 @@ export function statusIcon(status: ThreadStatus): UiNode {
   if (status === "landing") {
     return ui.icon("branch", { size: 13, tone: "accent" });
   }
+  if (status === "queued") {
+    return ui.icon("bullet-list", { size: 13, color: "icon-weak" });
+  }
+  if (status === "snoozed") {
+    return ui.icon("clock", { size: 13, color: "icon-weak" });
+  }
   if (status === "resolved") {
     return ui.icon("check", { size: 13, color: "icon-weaker" });
   }
   return ui.icon("clock", { size: 13, color: "icon-weak" });
+}
+
+export function statusLabel(status: ThreadStatus): string {
+  if (status === "waiting_on_you") return "Esperando tu respuesta";
+  if (status === "ready_for_review") return "Listo para revisar";
+  if (status === "working") return "Trabajando";
+  if (status === "landing") return "Integrando";
+  if (status === "queued") return "En cola";
+  if (status === "snoozed") return "Pospuesto";
+  if (status === "resolved") return "Resuelto";
+  return "Inactivo";
 }
 
 export function contextItemIcon(kind: ContextItem["kind"]): IconName {

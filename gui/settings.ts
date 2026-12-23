@@ -9,8 +9,17 @@ import {
 } from "./helpers";
 import type { ProjectsApp } from "./types";
 
-export function registerProjectSettingsDialog(ctx: WindowContext, app: ProjectsApp): void {
+export interface ProjectSettingsOptions {
+  maxConcurrentEditor?: Editor;
+}
+
+export function registerProjectSettingsDialog(
+  ctx: WindowContext,
+  app: ProjectsApp,
+  options?: ProjectSettingsOptions,
+): void {
   const { Dialog } = app.services;
+  const maxConcurrentEditor = options?.maxConcurrentEditor;
   const {
     settingsNameEditor,
     settingsGoalEditor,
@@ -36,10 +45,11 @@ export function registerProjectSettingsDialog(ctx: WindowContext, app: ProjectsA
       const usageKey = usageState
         ? `${usageState.loading}:${usageState.loaded}:${usageState.error ?? ""}:${usageState.usage?.totalTokens ?? 0}:${usageState.usage?.totalCost ?? 0}:${usageState.usage?.threads.length ?? 0}`
         : "none";
+      const maxConcurrentVer = maxConcurrentEditor ? maxConcurrentEditor.Version() : 0;
 
       return view.Memo(
         "project-settings-dialog",
-        `${app.changed.Version()}:${settingsProjectId ?? ""}:${app.isSavingSettings()}:${app.isAddingMemory()}:${app.getMemoryBusyKey() ?? ""}:${app.getSettingsPinned()}:${app.getSettingsPaused()}:${app.getSettingsCrossProject()}:${usageKey}:${settingsNameEditor.Version()}:${settingsGoalEditor.Version()}:${settingsInstructionsEditor.Version()}:${settingsCoordinatorModelEditor.Version()}:${settingsThreadModelEditor.Version()}:${settingsTierFastEditor.Version()}:${settingsTierStandardEditor.Version()}:${settingsTierHeavyEditor.Version()}:${memoryKeyEditor.Version()}:${memoryContentEditor.Version()}`,
+        `${app.changed.Version()}:${settingsProjectId ?? ""}:${app.isSavingSettings()}:${app.isAddingMemory()}:${app.getMemoryBusyKey() ?? ""}:${app.getSettingsPinned()}:${app.getSettingsPaused()}:${app.getSettingsCrossProject()}:${usageKey}:${settingsNameEditor.Version()}:${settingsGoalEditor.Version()}:${settingsInstructionsEditor.Version()}:${settingsCoordinatorModelEditor.Version()}:${settingsThreadModelEditor.Version()}:${settingsTierFastEditor.Version()}:${settingsTierStandardEditor.Version()}:${settingsTierHeavyEditor.Version()}:${maxConcurrentVer}:${memoryKeyEditor.Version()}:${memoryContentEditor.Version()}`,
         () => {
           const snap = settingsProjectId
             ? app.snapshotsByProject.get(settingsProjectId)
@@ -227,6 +237,23 @@ export function registerProjectSettingsDialog(ctx: WindowContext, app: ProjectsA
                     }),
                   ),
                 ]),
+                ...(maxConcurrentEditor
+                  ? [
+                      ui.col({ w: "full", gap: 4 }, [
+                        ui.text("Máx. hilos simultáneos (0 = sin límite)", LABEL_FIELD),
+                        ui.field({
+                          key: "settings-max-concurrent-threads",
+                          editor: maxConcurrentEditor,
+                          placeholder: "0",
+                          mono: true,
+                        }),
+                        ui.text(
+                          "Si se supera este límite, los nuevos hilos quedarán en cola hasta que se libere hueco.",
+                          TEXT_FAINT,
+                        ),
+                      ]),
+                    ]
+                  : []),
 
                 ui.divider(),
 

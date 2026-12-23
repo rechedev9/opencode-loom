@@ -40,11 +40,29 @@ interface ThreadInfo {
   readonly prUrl?: string | undefined;
   readonly prNumber?: number | undefined;
   readonly updatedAt: number;
+  readonly collisionCount: number;
 }
 
 interface SnapshotInfo {
   readonly project: ProjectInfo;
   readonly threads: readonly ThreadInfo[];
+}
+
+interface AttentionEntry {
+  readonly projectID: string;
+  readonly projectName: string;
+  readonly thread: ThreadInfo;
+}
+
+interface WorkspaceOverviewInfo {
+  readonly totalProjects: number;
+  readonly totalWorking: number;
+  readonly totalWaiting: number;
+  readonly totalReview: number;
+  readonly totalQueued: number;
+  readonly totalSnoozed: number;
+  readonly projects: readonly ProjectInfo[];
+  readonly attentionThreads: readonly AttentionEntry[];
 }
 
 type OverviewTarget =
@@ -101,6 +119,10 @@ function statusLabel(status: string): string {
       return "listo para revisar";
     case "landing":
       return "aterrizando";
+    case "queued":
+      return "en cola";
+    case "snoozed":
+      return "pospuesto";
     case "idle":
       return "inactivo";
     case "resolved":
@@ -120,6 +142,10 @@ function statusIcon(status: string): string {
       return "✓";
     case "landing":
       return "↗";
+    case "queued":
+      return "⏳";
+    case "snoozed":
+      return "⏰";
     case "idle":
       return "○";
     case "resolved":
@@ -157,6 +183,8 @@ function parseThread(value: unknown): ThreadInfo | undefined {
   const id = readString(value, "id");
   const sessionID = readString(value, "sessionID");
   if (id === undefined || sessionID === undefined) return undefined;
+  const rawCollisions = value.collisions;
+  const collisionCount = Array.isArray(rawCollisions) ? rawCollisions.length : 0;
   return {
     id,
     sessionID,
@@ -166,6 +194,7 @@ function parseThread(value: unknown): ThreadInfo | undefined {
     prUrl: readString(value, "prUrl"),
     prNumber: readNumber(value, "prNumber"),
     updatedAt: readNumber(value, "updatedAt") ?? 0,
+    collisionCount,
   };
 }
 
@@ -182,6 +211,57 @@ function parseSnapshot(value: unknown): SnapshotInfo | undefined {
     }
   }
   return { project, threads };
+}
+
+function parseAttentionEntry(value: unknown): AttentionEntry | undefined {
+  if (isRecord(value) === false) return undefined;
+  const rawThread = value.thread === undefined ? value : value.thread;
+  const thread = parseThread(rawThread);
+  if (thread === undefined) return undefined;
+  const projectID = readString(value, "projectID") ?? "";
+  const projectName = readString(value, "projectName") ?? projectID;
+  return { projectID, projectName, thread };
+}
+
+function parseWorkspaceOverview(value: unknown): WorkspaceOverviewInfo | undefined {
+  if (isRecord(value) === false) return undefined;
+  const root = isRecord(value.overview) ? value.overview : value;
+
+  const projects: ProjectInfo[] = [];
+  if (Array.isArray(root.projects)) {
+    for (const item of root.projects) {
+      const project = parseProject(item);
+      if (project !== undefined) projects.push(project);
+    }
+  }
+
+  const attentionThreads: AttentionEntry[] = [];
+  if (Array.isArray(root.attentionThreads)) {
+    for (const item of root.attentionThreads) {
+      const entry = parseAttentionEntry(item);
+      if (entry !== undefined) attentionThreads.push(entry);
+    }
+  }
+
+  let fallbackWorking = 0;
+  let fallbackWaiting = 0;
+  let fallbackReview = 0;
+  for (const project of projects) {
+    fallbackWorking += project.workingCount;
+    fallbackWaiting += project.waitingCount;
+    fallbackReview += project.reviewCount;
+  }
+
+  return {
+    totalProjects: readNumber(root, "totalProjects") ?? projects.length,
+    totalWorking: readNumber(root, "totalWorking") ?? fallbackWorking,
+    totalWaiting: readNumber(root, "totalWaiting") ?? fallbackWaiting,
+    totalReview: readNumber(root, "totalReview") ?? fallbackReview,
+    totalQueued: readNumber(root, "totalQueued") ?? 0,
+    totalSnoozed: readNumber(root, "totalSnoozed") ?? 0,
+    projects,
+    attentionThreads,
+  };
 }
 
 async function loadProjects(rpc: ProjectsClient): Promise<ProjectInfo[]> {
@@ -296,6 +376,115 @@ async function listProjectsAndThreads(context: TuiContext, rpc: ProjectsClient):
   });
   if (selected === undefined) return;
   openSession(context, selected.sessionID);
+}
+
+async function openMissionControl(context: TuiContext, rpc: ProjectsClient): Promise<void> {
+  const result: unknown = await rpc.getWorkspaceOverview({});
+  const overview = parseWorkspaceOverview(result);
+  if (overview === undefined || overview.totalProjects === 0) {
+    notify(
+      context,
+      "No hay proyectos todavía. Usa «Loom: Nuevo proyecto rápido».",
+      "info",
+      "Mission Control",
+    );
+    return;
+  }
+
+  const summaryParts = [
+    `${overview.totalProjects} proyecto(s)`,
+    `${overview.totalWaiting} esperando`,
+    `${overview.totalReview} en revisión`,
+    `${overview.totalWorking} trabajando`,
+  ];
+  if (overview.totalQueued > 0) summaryParts.push(`${overview.totalQueued} en cola`);
+  if (overview.totalSnoozed > 0) summaryParts.push(`${overview.totalSnoozed} pospuesto(s)`);
+  notify(
+    context,
+    summaryParts.join(" · "),
+    overview.totalWaiting > 0 ? "warning" : "info",
+    "Mission Control",
+  );
+
+  const options: Array<SelectOption<OverviewTarget>> = [];
+  for (const entry of overview.attentionThreads) {
+    const thread = entry.thread;
+    const details: string[] = [statusLabel(thread.status)];
+    if (thread.subtitle.length > 0) details.push(thread.subtitle);
+    if (thread.collisionCount > 0) details.push(`⚠ ${thread.collisionCount} colisión(es)`);
+    if (thread.prUrl !== undefined && thread.prUrl.length > 0) details.push(thread.prUrl);
+    options.push({
+      title: `${statusIcon(thread.status)} ${thread.title}`,
+      description: `${entry.projectName} · ${details.join(" · ")}`,
+      category: "Esperan atención",
+      value: { kind: "thread", sessionID: thread.sessionID },
+    });
+  }
+  for (const project of overview.projects) {
+    options.push({
+      title: `${project.paused ? "⏸" : "📁"} ${project.name}`,
+      description: projectSummaryLine(project, undefined),
+      category: "Proyectos",
+      value: { kind: "project", sessionID: project.coordinatorSessionID },
+    });
+  }
+
+  const selected = await context.ui.dialog.select<OverviewTarget>({
+    title: `Mission Control (${overview.attentionThreads.length} esperan atención)`,
+    placeholder: "Filtrar proyecto o hilo…",
+    options,
+  });
+  if (selected === undefined) return;
+  openSession(context, selected.sessionID);
+}
+
+function handoffPreview(markdown: string): string {
+  const maxChars = 1400;
+  if (markdown.length <= maxChars) return markdown;
+  return `${markdown.slice(0, maxChars).trimEnd()}\n… (vista previa truncada)`;
+}
+
+async function exportHandoff(context: TuiContext, rpc: ProjectsClient): Promise<void> {
+  const projects = await loadProjects(rpc);
+  if (projects.length === 0) {
+    notify(context, "No hay proyectos para exportar.", "info", "Exportar handoff");
+    return;
+  }
+
+  const projectOptions: Array<SelectOption<ProjectInfo>> = projects.map((project) => ({
+    title: project.name,
+    description: project.goal.trim().length > 0 ? project.goal : project.directory,
+    value: project,
+  }));
+  const project = await context.ui.dialog.select<ProjectInfo>({
+    title: "Exportar handoff · Proyecto",
+    placeholder: "Filtrar proyecto…",
+    options: projectOptions,
+  });
+  if (project === undefined) return;
+
+  const result: unknown = await rpc.exportProjectHandoff({ projectID: project.id });
+  if (isRecord(result) === false) {
+    notify(context, "No se pudo generar el handoff.", "error", "Exportar handoff");
+    return;
+  }
+  const markdown = readString(result, "markdown") ?? "";
+  const suggestedFilename = readString(result, "suggestedFilename") ?? "HANDOFF.md";
+  if (markdown.trim().length === 0) {
+    notify(context, `El handoff de «${project.name}» salió vacío.`, "warning");
+    return;
+  }
+  const lineCount = markdown.split(/\r?\n/).length;
+  notify(
+    context,
+    `HANDOFF listo: ${suggestedFilename} (${lineCount} línea(s)).`,
+    "success",
+    "Exportar handoff",
+  );
+  await context.ui.dialog.alert({
+    title: `HANDOFF.md · ${project.name}`,
+    message: `${suggestedFilename} (${lineCount} línea(s)) — guarda este contenido como archivo:\n\n${handoffPreview(markdown)}`,
+  });
 }
 
 async function cleanupInactiveThreads(context: TuiContext, rpc: ProjectsClient): Promise<void> {
@@ -473,6 +662,26 @@ export default Plugin.define({
           bind: false,
           slash: { name: "loom-projects" },
           run: () => runSafely(context, "Proyectos", () => listProjectsAndThreads(context, rpc)),
+        },
+        {
+          id: "opencode-loom.inbox",
+          title: "Loom: Mission Control (/loom-inbox)",
+          description: "Resumen global de todos los proyectos e hilos que esperan atención",
+          group: "OpenCode Loom",
+          palette: true,
+          bind: false,
+          slash: { name: "loom-inbox" },
+          run: () => runSafely(context, "Mission Control", () => openMissionControl(context, rpc)),
+        },
+        {
+          id: "opencode-loom.handoff",
+          title: "Loom: Exportar handoff (/loom-handoff)",
+          description: "Genera HANDOFF.md con el estado, hilos y decisiones pendientes del proyecto",
+          group: "OpenCode Loom",
+          palette: true,
+          bind: false,
+          slash: { name: "loom-handoff" },
+          run: () => runSafely(context, "Handoff", () => exportHandoff(context, rpc)),
         },
         {
           id: "opencode-loom.cleanup",

@@ -323,11 +323,11 @@ function createMockHarness(directory: string) {
 }
 
 test("normalizeDir y isSameDir normalizan separadores, trailing slash y case en Windows", () => {
-  assert.equal(normalizeDir("C:\\Users\\Reche\\Projects\\App\\", "win32"), "c:/users/reche/projects/app");
-  assert.equal(normalizeDir("c:/users/reche/projects/app", "win32"), "c:/users/reche/projects/app");
-  assert.equal(normalizeDir("C:\\Users\\Reche\\foo\\..\\Projects\\App", "win32"), "c:/users/reche/projects/app");
+  assert.equal(normalizeDir("C:\\Users\\Dev\\Projects\\App\\", "win32"), "c:/users/dev/projects/app");
+  assert.equal(normalizeDir("c:/users/dev/projects/app", "win32"), "c:/users/dev/projects/app");
+  assert.equal(normalizeDir("C:\\Users\\Dev\\foo\\..\\Projects\\App", "win32"), "c:/users/dev/projects/app");
   assert.equal(normalizeDir("C:\\", "win32"), "c:/");
-  assert.equal(normalizeDir("/Users/Reche/Repo/", "darwin"), "/Users/Reche/Repo");
+  assert.equal(normalizeDir("/Users/Dev/Repo/", "darwin"), "/Users/Dev/Repo");
   assert.equal(normalizeDir("/", "linux"), "/");
 
   assert.equal(isSameDir("C:\\Repos\\Alpha\\", "c:/repos/alpha", "win32"), true);

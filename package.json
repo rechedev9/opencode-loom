@@ -1,7 +1,27 @@
 {
-  "name": "opencode-projects",
-  "version": "0.1.0",
-  "description": "Projects with a Coordinator chat, parallel worktree threads, shared memory, context, and artifacts for OpenCode V2 and OpenCode Desktop",
+  "name": "opencode-loom",
+  "version": "0.4.0",
+  "description": "Weave parallel coding threads from one Project Coordinator inside OpenCode V2 and OpenCode Desktop (Rune).",
+  "license": "MIT",
+  "author": "Luis Reche <rechedev9>",
+  "homepage": "https://github.com/rechedev9/opencode-loom#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rechedev9/opencode-loom.git"
+  },
+  "bugs": {
+    "url": "https://github.com/rechedev9/opencode-loom/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "rune",
+    "agents",
+    "orchestrator",
+    "coordinator",
+    "parallel-threads",
+    "worktrees"
+  ],
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
@@ -10,12 +30,16 @@
   },
   "files": [
     "src",
-    "gui"
+    "gui",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
     "typecheck:gui": "tsc -p gui/tsconfig.json --noEmit",
-    "test": "node --test src/**/*.test.ts"
+    "test": "node --test src/**/*.test.ts",
+    "check": "pnpm run typecheck && pnpm run typecheck:gui && pnpm test"
   },
   "dependencies": {
     "@opencode/plugin": "2.6.7"

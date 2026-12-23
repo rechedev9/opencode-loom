@@ -1,41 +1,100 @@
-# opencode-projects
+# opencode-loom
 
-Native **Projects (Coordinator + Parallel Worktree Threads)** plugin for **OpenCode V2** and **OpenCode Desktop**.
+**Weave parallel coding threads from one Project Coordinator — natively inside OpenCode V2 and OpenCode Desktop (Rune).**
 
-One persistent **Project Coordinator** conversation per project dispatches work into isolated parallel **Worker Threads** (each with its own session and optional git worktree), shares **Project Instructions**, **Project Memory**, **Context**, and **Artifacts**, and renders a native **Hilos | Contexto** Overview panel directly inside OpenCode Desktop—without forking OpenCode.
+[![CI](https://github.com/rechedev9/opencode-loom/actions/workflows/ci.yml/badge.svg)](https://github.com/rechedev9/opencode-loom/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-## Architecture
+`opencode-loom` brings the **Projects (Coordinator + Parallel Threads)** workflow directly into OpenCode V2 without forking OpenCode or running a second Electron app:
 
-- **Server plugin (`src/index.ts`)**:
-  - Registers `project-coordinator` and `project-worker` agents (`ctx.agent.transform`).
-  - Registers `projects.*` tools (`spawn_thread`, `send_to_thread`, `read_thread`, `report_status`, `resolve_thread`, `memory_write`, `save_artifact`).
-  - Isolates code-editing threads in git worktrees (`ctx.worktree.create`).
-  - Injects live Project Instructions, `MEMORY.md`, and active thread state via `ctx.session.instructions.entry.put`.
-  - Wakes up the Coordinator automatically via `ctx.session.synthetic` (`↩`) when threads finish, fail, open a PR, or wait for approval/input.
-  - Exposes typed RPC (`src/rpc.ts`) + live events (`rpc.projects.updated`).
-- **Desktop GUI plugin (`gui/plugin.toml`, `gui/init.ts`)**:
-  - Adds a **Proyectos** section to the OpenCode Desktop sidebar (`sidebar.section`).
-  - Hides worker thread sessions from the flat session list (`Sessions.SetOwner(..., { hideFromList: true })`) so they stay organized inside the project.
-  - Adds the right-hand **Hilos | Contexto** Overview panel (`ctx.AddPanel`) grouping threads by `Esperando tu respuesta`, `Listos para revisar`, `Trabajando`, `Integrando`, `Inactivos`, and `Resueltos`.
-  - Provides **Nuevo proyecto** modal dialog and command palette shortcuts (`/new-project`, `Ctrl/Cmd+Shift+P`).
+- **One Coordinator chat per project:** drop bugs, ideas, PR reviews, or multi-part tasks into a single conversation. Quick questions are answered inline; substantial work fans out into parallel worker threads.
+- **Native OpenCode Desktop (Rune) UI:** pinned **Projects** sidebar, right-hand **`Hilos | Contexto | Programadas`** overview panel, 1-click embedded thread view with live streaming, checklist (`todos`), native **`Chat | Cambios`** diff viewer (`ui.diffView`), and clickable inline thread pills in Coordinator messages.
+- **Local-first & multi-model:** runs on your machine with all your local MCP servers, git hooks, and skills. Route threads by tier (**`fast` / `standard` / `heavy`**) or switch any thread's model on the fly, with real per-thread token & cost tracking.
+- **Shared memory, context & artifacts:** durable `MEMORY.md` shared across Coordinator and threads, live local file/folder/URL context links, and thread deliverables surfaced in Overview.
+- **Optional git worktree isolation:** work in the shared repo by default (`isolate: false`, saving RAM and letting agents see shared code) or isolate colliding edits into per-thread git worktrees (`isolate: true`).
 
-## Development
+---
 
-```bash
-pnpm install
-pnpm run typecheck
-pnpm run typecheck:gui
+## Install
+
+### Option 1: Install from GitHub via OpenCode CLI
+
+```sh
+opencode plugin add github:rechedev9/opencode-loom
 ```
 
-## Loading in OpenCode V2
-
-Add the local plugin path to `~/.config/opencode/opencode.jsonc`:
+### Option 2: Add directly to `~/.config/opencode/opencode.json(c)`
 
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
-    "C:/Users/reche/Documents/Projects/opencode-projects"
+    "github:rechedev9/opencode-loom"
   ]
 }
 ```
+
+### Enable the Desktop GUI
+
+In **OpenCode Desktop**, open **Settings → Extensions → Plugins**, approve **OpenCode Projects** (`server-rpc`, `server-write`), and reload if prompted.
+
+---
+
+## Quick Start
+
+1. Open the left sidebar → **Proyectos** → **`+`** (or press `Ctrl/Cmd+P` → **Proyectos: Nuevo proyecto**).
+2. Name your project, point it at a local repository, and add standing instructions.
+3. Open **⚙ Ajustes** to configure your model tiers (`fast`, `standard`, `heavy`) and inspect token/cost usage.
+4. Talk to the Coordinator as your chief of staff — or launch threads manually (`+`), branch side thoughts with `/btw`, fork a thread with `/fork`, or ask the Coordinator to clean up idle threads.
+
+---
+
+## Key Features
+
+| Area | What it includes |
+|---|---|
+| **Coordinator & Threads** | `project_spawn_thread`, `project_send_to_thread`, `project_read_thread`, `project_report_status`, `project_resolve_thread`, `project_cleanup_threads`, automatic `↩` wake-ups via `ctx.session.synthetic` |
+| **Live Thread View (Rune)** | 3-zone layout (slim header + scrollable timeline & checklist + pinned composer), `Chat \| Cambios` native `ui.diffView`, inline `Aprobar / Denegar` permission cards, floating `#PR` pill, per-thread model picker |
+| **Model Routing & Usage** | Per-project `fast` / `standard` / `heavy` model tiers, Coordinator vs thread default models, live token & USD usage breakdown (`getProjectUsage`) |
+| **Context, Memory & Artifacts** | Live `<context>` injection (`ctx.session.instructions.entry.put`), shared `MEMORY.md`, interactive `Contexto` links opened via `Workspace`, `project_save_artifact` |
+| **Decisions, Automations & Cross-Project** | `project_ask_decision` (`ctx.session.form`), `Programadas` tab & `project_schedule_task` (`ctx.experimental.automation`), `project_message_project`, desktop notifications & taskbar badge (`App.SetBadge`) |
+
+---
+
+## Shortcuts & Slash Commands
+
+- `Ctrl/Cmd + Shift + P` — Toggle the right-hand **Hilos** panel
+- `/new-project` — Open the New Project dialog
+- `/btw <task>` — Spin a side task into its own parallel thread without derailing the current chat
+- `/fork [note]` — Fork the current thread/session into a new parallel thread
+
+---
+
+## Development
+
+Requires **Node.js 22+**, **pnpm**, and **OpenCode V2 (`2.6.x`)**.
+
+```sh
+git clone https://github.com/rechedev9/opencode-loom.git
+cd opencode-loom
+pnpm install
+pnpm run check
+```
+
+To test a local checkout in OpenCode Desktop, add the local directory URI to `~/.config/opencode/opencode.json(c)`:
+
+```jsonc
+{
+  "plugins": [
+    "file:///path/to/opencode-loom"
+  ]
+}
+```
+
+See [docs/architecture.md](docs/architecture.md) for the internal server, RPC, and Rune GUI module layout, and [AGENTS.md](AGENTS.md) for coding conventions.
+
+---
+
+## License
+
+MIT — see [LICENSE](LICENSE).

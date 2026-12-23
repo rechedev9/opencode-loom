@@ -41,3 +41,4 @@ You always work on `main`, locally, and merge to `main`, no branches if not spec
 3. **Multi-workspace safety:** OpenCode loads one server plugin instance per open workspace directory. Guard background event listeners and timers by normalized directory ownership so events are never processed multiple times.
 4. **Atomic store writes:** always mutate projects/threads through `store.mutateProject` / `store.mutateThread` / `store.deleteThreads` — never do unsynchronized read-modify-write outside `#mutate`.
 5. **Public repository hygiene:** never commit tokens, keys, or personal machine paths (`C:\Users\<name>\...`).
+6. **Self-hosting discipline:** when editing the live `opencode-loom` plugin itself, batch edits to `src/index.ts` (avoid many incremental saves that trigger repeated server hot-reloads) and remember any `gui/*.ts` change updates the SHA-256 hash requiring one Reload/Approve in OpenCode Desktop Plugins settings.

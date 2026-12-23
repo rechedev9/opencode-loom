@@ -140,6 +140,7 @@ export default plugin.defineWindow((ctx) => {
   let threadSubTab: ThreadViewTab = "chat";
   let selectedThreadId: string | null = null;
   let lastError: string | null = null;
+  let rpcBlocked = false;
   let loading = false;
   let lastLoadedSessionId: string | null = null;
   let timelineRevision = 0;
@@ -603,15 +604,119 @@ export default plugin.defineWindow((ctx) => {
     });
   }
 
-  function refreshAll(explicitSessionId?: string): void {
+  function isRpcPermissionRevoked(res: { status: number; error?: string; text: string }): boolean {
+    if (res.status === 403) return true;
+    const msg = `${res.error ?? ""} ${res.text ?? ""}`.toLowerCase();
+    return (
+      msg.includes("prohibid") ||
+      msg.includes("forbidden") ||
+      msg.includes("capability") ||
+      msg.includes("server-rpc") ||
+      msg.includes("not allowed")
+    );
+  }
+
+  function isTransientReloadFailure(res: { status: number; error?: string; text: string }): boolean {
+    if (isRpcPermissionRevoked(res)) return false;
+    return res.status === 0 || res.status === 404 || res.status === 502 || res.status === 503;
+  }
+
+  function renderConnectionBanner(view: View, sessionId?: string): UiNode | null {
+    if (!lastError && !rpcBlocked) return null;
+    if (rpcBlocked) {
+      return ui.frame(
+        {
+          direction: "col",
+          w: "full",
+          px: 10,
+          py: 8,
+          gap: 6,
+          radius: 6,
+          fill: "status-warning-bg",
+        },
+        [
+          ui.text(
+            "RPC pausado: el plugin cambió en disco y requiere volver a aprobar/recargar en Extensiones → Plugins. La lista inferior puede estar desactualizada.",
+            {
+              size: 11,
+              color: "status-warning",
+              wrap: true,
+            },
+          ),
+          ui.row({ align: "center", gap: 6 }, [
+            ui.button({
+              text: "Abrir Ajustes",
+              icon: "settings-gear",
+              size: "small",
+              variant: "outline",
+              onPress: view.Handler(() => Layout.OpenSettings()),
+            }),
+            ui.button({
+              text: "Reintentar",
+              icon: "refresh",
+              size: "small",
+              variant: "ghost",
+              onPress: view.Handler(() => {
+                rpcBlocked = false;
+                refreshAll(sessionId);
+              }),
+            }),
+          ]),
+        ],
+      );
+    }
+    return ui.frame(
+      {
+        direction: "col",
+        w: "full",
+        px: 10,
+        py: 8,
+        gap: 6,
+        radius: 6,
+        fill: "status-danger-bg",
+      },
+      [
+        ui.text(lastError ?? "Error de conexión RPC", {
+          size: 11,
+          color: "status-danger-strong",
+          wrap: true,
+        }),
+        ui.row({ align: "center", gap: 6 }, [
+          ui.button({
+            text: "Reintentar",
+            icon: "refresh",
+            size: "small",
+            variant: "ghost",
+            onPress: view.Handler(() => refreshAll(sessionId)),
+          }),
+        ]),
+      ],
+    );
+  }
+
+  function refreshAll(explicitSessionId?: string, retryAttempt = 0): void {
     loading = true;
-    lastError = null;
+    if (retryAttempt === 0) {
+      lastError = null;
+    }
+    let scheduledTransientRetry = false;
     task.spawn(async () => {
       try {
         const listRes = await Server.RpcAsync<unknown>("projects", "listProjects", {});
         if (!listRes.ok) {
+          if (isRpcPermissionRevoked(listRes)) {
+            rpcBlocked = true;
+            lastError = `RPC bloqueado (${listRes.status}): ${listRes.error ?? listRes.text}`;
+            return;
+          }
+          if (isTransientReloadFailure(listRes) && retryAttempt < 2) {
+            scheduledTransientRetry = true;
+            task.delay(0.45, () => refreshAll(explicitSessionId, retryAttempt + 1));
+            return;
+          }
           lastError = `RPC listProjects falló (${listRes.status}): ${listRes.error ?? listRes.text}`;
         } else {
+          rpcBlocked = false;
           const listPayload = unwrapRpc(listRes.json);
           const rawProjects = getProp(listPayload, "projects");
           if (isProjectSummaryList(rawProjects)) {
@@ -627,8 +732,19 @@ export default plugin.defineWindow((ctx) => {
             sessionID: targetSessionId,
           });
           if (!snapRes.ok) {
+            if (isRpcPermissionRevoked(snapRes)) {
+              rpcBlocked = true;
+              lastError = `RPC bloqueado (${snapRes.status}): ${snapRes.error ?? snapRes.text}`;
+              return;
+            }
+            if (isTransientReloadFailure(snapRes) && retryAttempt < 2) {
+              scheduledTransientRetry = true;
+              task.delay(0.45, () => refreshAll(explicitSessionId, retryAttempt + 1));
+              return;
+            }
             lastError = `RPC getProject falló (${snapRes.status}): ${snapRes.error ?? snapRes.text}`;
           } else {
+            rpcBlocked = false;
             const snapPayload = unwrapRpc(snapRes.json);
             const rawSnap = getProp(snapPayload, "snapshot");
             if (isProjectSnapshot(rawSnap)) {
@@ -660,11 +776,13 @@ export default plugin.defineWindow((ctx) => {
       } catch (err) {
         lastError = String(err);
       } finally {
-        loading = false;
-        ensureLiveElapsedTicker();
-        fireAllUi();
-        if (selectedThreadId) {
-          loadThreadTimeline(selectedThreadId, true);
+        if (!scheduledTransientRetry) {
+          loading = false;
+          ensureLiveElapsedTicker();
+          fireAllUi();
+          if (selectedThreadId && !rpcBlocked) {
+            loadThreadTimeline(selectedThreadId, true);
+          }
         }
       }
     });
@@ -3315,7 +3433,7 @@ export default plugin.defineWindow((ctx) => {
 
       return view.Memo(
         "overview-panel",
-        `${props.sessionId}:${snap?.project.id ?? ""}:${activeTab}:${threadSubTab}:${activeSelectedId ?? ""}:${listDensity}:${previewKey}:${filterEditor.Version()}:${detailReplyVer}:${panelVer}:${sideVer}:${timelineVer}:${detailTimelineRevision}:${modelsCatalogVersion}:${detailDiffRevision}:${detailDiffMode}:${workingTick}:${projects.length}:${loading}:${sendingReply}:${cleaningMode ?? ""}:${settingModelThreadId ?? ""}:${deletingThreadId ?? ""}:${removingContextId ?? ""}:${deletingAutomationId ?? ""}:${memoryBusyKey ?? ""}:${autoKey}:${pendingPermissionBusy.size}:${lastError ?? ""}`,
+        `${props.sessionId}:${snap?.project.id ?? ""}:${activeTab}:${threadSubTab}:${activeSelectedId ?? ""}:${listDensity}:${previewKey}:${filterEditor.Version()}:${detailReplyVer}:${panelVer}:${sideVer}:${timelineVer}:${detailTimelineRevision}:${modelsCatalogVersion}:${detailDiffRevision}:${detailDiffMode}:${workingTick}:${projects.length}:${loading}:${sendingReply}:${cleaningMode ?? ""}:${settingModelThreadId ?? ""}:${deletingThreadId ?? ""}:${removingContextId ?? ""}:${deletingAutomationId ?? ""}:${memoryBusyKey ?? ""}:${autoKey}:${pendingPermissionBusy.size}:${rpcBlocked}:${lastError ?? ""}`,
         () => {
           // Non-project session fallback
           if (!snap) {
@@ -3338,27 +3456,7 @@ export default plugin.defineWindow((ctx) => {
               ui.col(
                 { w: "full", grow: 1, shrink: true, minH: 0, scrollY: true, pad: 12, gap: 10 },
                 [
-                  ...(lastError
-                    ? [
-                        ui.frame(
-                          {
-                            direction: "col",
-                            w: "full",
-                            px: 10,
-                            py: 8,
-                            radius: 6,
-                            fill: "status-danger-bg",
-                          },
-                          [
-                            ui.text(lastError, {
-                              size: 11,
-                              color: "status-danger-strong",
-                              wrap: true,
-                            }),
-                          ],
-                        ),
-                      ]
-                    : []),
+                  renderConnectionBanner(view, props.sessionId),
                   ui.text(
                     projects.length > 0
                       ? "Selecciona un proyecto o crea uno nuevo:"
@@ -3634,27 +3732,7 @@ export default plugin.defineWindow((ctx) => {
                 gap: 10,
               },
               [
-                ...(lastError
-                  ? [
-                      ui.frame(
-                        {
-                          direction: "col",
-                          w: "full",
-                          px: 10,
-                          py: 8,
-                          radius: 6,
-                          fill: "status-danger-bg",
-                        },
-                        [
-                          ui.text(lastError, {
-                            size: 11,
-                            color: "status-danger-strong",
-                            wrap: true,
-                          }),
-                        ],
-                      ),
-                    ]
-                  : []),
+                renderConnectionBanner(view, props.sessionId),
                 ...(activeTab === "threads"
                   ? renderThreadsList(
                       view,

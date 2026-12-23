@@ -1,5 +1,11 @@
 import path from "node:path";
-import type { ProjectRecord, ThreadRecord, ThreadStatus } from "./types.ts";
+import type {
+  ArtifactRecord,
+  ModelTier,
+  ProjectRecord,
+  ThreadRecord,
+  ThreadStatus,
+} from "./types.ts";
 
 const SATISFIED_DEPENDENCY_STATUSES = new Set<ThreadStatus>([
   "idle",
@@ -59,11 +65,39 @@ export function areDependenciesSatisfied(
   return true;
 }
 
+function countQueuedDependents(threads: readonly ThreadRecord[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const thread of threads) {
+    if (thread.status !== "queued" || !thread.dependsOn || thread.dependsOn.length === 0) {
+      continue;
+    }
+    const seen = new Set<string>();
+    for (const depID of thread.dependsOn) {
+      if (!depID || depID === thread.id || seen.has(depID)) continue;
+      seen.add(depID);
+      counts.set(depID, (counts.get(depID) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
 export function pickRunnableQueuedThreads(
   project: ProjectRecord,
   threads: readonly ThreadRecord[],
+  now: number = Date.now(),
 ): ThreadRecord[] {
-  const workingCount = threads.filter((thread) => thread.status === "working").length;
+  if (project.paused) {
+    return [];
+  }
+
+  const workingCount = threads.filter((thread) => {
+    if (thread.status !== "working") return false;
+    const isRateLimited =
+      thread.rateLimitedUntil !== undefined &&
+      Number.isFinite(thread.rateLimitedUntil) &&
+      thread.rateLimitedUntil > now;
+    return !isRateLimited;
+  }).length;
   const maxConcurrent =
     project.maxConcurrentThreads !== undefined &&
     Number.isFinite(project.maxConcurrentThreads) &&
@@ -77,9 +111,14 @@ export function pickRunnableQueuedThreads(
     return [];
   }
 
+  const fanOut = countQueuedDependents(threads);
   const queued = threads
     .filter((thread) => thread.status === "queued")
-    .sort((a, b) => a.createdAt - b.createdAt);
+    .sort((a, b) => {
+      const fanDiff = (fanOut.get(b.id) ?? 0) - (fanOut.get(a.id) ?? 0);
+      if (fanDiff !== 0) return fanDiff;
+      return a.createdAt - b.createdAt;
+    });
 
   const runnable: ThreadRecord[] = [];
   for (const thread of queued) {
@@ -90,6 +129,69 @@ export function pickRunnableQueuedThreads(
     }
   }
   return runnable;
+}
+
+export function buildFanInContext(
+  thread: ThreadRecord,
+  allThreads: readonly ThreadRecord[],
+  artifacts: readonly ArtifactRecord[],
+): string {
+  if (!thread.dependsOn || thread.dependsOn.length === 0) {
+    return "";
+  }
+
+  const byId = new Map<string, ThreadRecord>();
+  for (const item of allThreads) {
+    byId.set(item.id, item);
+  }
+
+  const sections: string[] = [];
+  const seen = new Set<string>();
+  for (const depID of thread.dependsOn) {
+    if (!depID || depID === thread.id || seen.has(depID)) continue;
+    seen.add(depID);
+    const dep = byId.get(depID);
+    if (!dep) continue;
+
+    const depDetails: string[] = [];
+    if (dep.branch?.trim()) {
+      depDetails.push(`  - Rama: \`${dep.branch.trim()}\``);
+    }
+    if (dep.prUrl?.trim()) {
+      const prMeta = dep.prInfo ? ` (${dep.prInfo.state}, CI: ${dep.prInfo.checkStatus})` : "";
+      depDetails.push(`  - PR: ${dep.prUrl.trim()}${prMeta}`);
+    }
+    if (dep.lastReportedSummary?.trim()) {
+      depDetails.push(`  - Resumen: ${dep.lastReportedSummary.trim()}`);
+    }
+    if (dep.sessionID) {
+      const depArtifacts = artifacts.filter((art) => art.threadSessionID === dep.sessionID);
+      for (const art of depArtifacts) {
+        const summary = art.summary.trim() ? ` — ${art.summary.trim()}` : "";
+        depDetails.push(`  - Artefacto: **${art.title}** (\`${art.path}\`)${summary}`);
+      }
+    }
+    if (depDetails.length === 0) continue;
+    sections.push([`- **${dep.title}** (\`${dep.id}\`, estado: ${dep.status})`, ...depDetails].join("\n"));
+  }
+
+  if (sections.length === 0) {
+    return "";
+  }
+
+  return ["## Contexto de hilos previos (Fan-in)", ...sections].join("\n");
+}
+
+export function nextEscalationTier(tier?: ModelTier): ModelTier | undefined {
+  switch (tier) {
+    case "fast":
+      return "standard";
+    case "standard":
+      return "heavy";
+    case "heavy":
+    default:
+      return undefined;
+  }
 }
 
 export function findFileCollision(

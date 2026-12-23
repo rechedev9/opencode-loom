@@ -56,6 +56,7 @@ import type {
   ContextItem,
   ContextItemAddKind,
   DiffCacheEntry,
+  ListDensity,
   ModelTier,
   PanelTab,
   ProjectSnapshot,
@@ -86,6 +87,36 @@ export default plugin.defineWindow((ctx) => {
   const System = ctx.GetService("System");
 
   const changed = ctx.CreateSignal<[]>();
+  const sidebarSignal = ctx.CreateSignal<[]>();
+  const panelSignal = ctx.CreateSignal<[]>();
+  const timelineSignal = ctx.CreateSignal<[]>();
+  const missionControlSignal = ctx.CreateSignal<[]>();
+
+  function fireSidebar(): void {
+    sidebarSignal.Fire();
+    changed.Fire();
+  }
+
+  function firePanel(): void {
+    panelSignal.Fire();
+  }
+
+  function fireTimeline(): void {
+    timelineSignal.Fire();
+  }
+
+  function fireMissionControl(): void {
+    missionControlSignal.Fire();
+  }
+
+  function fireAllUi(): void {
+    sidebarSignal.Fire();
+    panelSignal.Fire();
+    changed.Fire();
+  }
+
+  const UI_PREFS_FILE = "ui-prefs.json";
+  let listDensity: ListDensity = "comfortable";
 
   let projects: ProjectSummary[] = [];
   const snapshotsBySession = new Map<string, ProjectSnapshot>();
@@ -115,11 +146,14 @@ export default plugin.defineWindow((ctx) => {
   let modelsCatalogVersion = 0;
   let diffRevision = 0;
 
-  // Live thread updates (throttled ~500ms) + working elapsed ticker
+  // Live thread updates (throttled ~500ms) + working elapsed ticker + RPC debounce
   const LIVE_TIMELINE_THROTTLE_MS = 500;
+  const RPC_PROJECTS_DEBOUNCE_SEC = 0.15;
   let lastLiveTimelineFetchAt = 0;
   let pendingLiveTimelineTask: TaskHandle | null = null;
   let pendingLiveTimelineThreadId: string | null = null;
+  let rpcProjectsDebounceTask: TaskHandle | null = null;
+  const pendingRpcProjectIds = new Set<string>();
   let liveElapsedTick = 0;
   let liveElapsedTask: TaskHandle | null = null;
 
@@ -151,6 +185,8 @@ export default plugin.defineWindow((ctx) => {
   let settingsPinned = true;
   let settingsPaused = false;
   let settingsCrossProject = false;
+  let settingsAutoFixCi = false;
+  let settingsAutoEscalateTier = false;
   let savingSettings = false;
   let addingMemory = false;
   let memoryBusyKey: string | null = null;
@@ -158,6 +194,8 @@ export default plugin.defineWindow((ctx) => {
   // Mission Control & Artifact preview state
   let missionControlOverview: WorkspaceOverview | null = null;
   let missionControlLoading = false;
+  let missionControlPendingRefresh = false;
+  let missionControlPendingSilent = true;
   let missionControlError: string | null = null;
   let missionControlRevision = 0;
   let artifactPreview: ArtifactPreviewState | null = null;
@@ -204,6 +242,50 @@ export default plugin.defineWindow((ctx) => {
   const automationNameEditor = ctx.CreateEditor("");
   const automationScheduleEditor = ctx.CreateEditor("");
   const automationPromptEditor = ctx.CreateEditor("");
+  const settingsVerifyCommandEditor = ctx.CreateEditor("");
+
+  async function loadUiPrefs(): Promise<void> {
+    try {
+      if (typeof App.ReadDataFileAsync !== "function") return;
+      const raw = await App.ReadDataFileAsync(UI_PREFS_FILE);
+      if (!raw) return;
+      const parsed: unknown = JSON.parse(raw);
+      const savedDensity = getString(parsed, "listDensity");
+      if (savedDensity === "compact" || savedDensity === "comfortable") {
+        if (listDensity !== savedDensity) {
+          listDensity = savedDensity;
+          firePanel();
+        }
+      }
+    } catch {
+      // Safe fallback to default comfortable density
+    }
+  }
+
+  async function saveUiPrefs(): Promise<void> {
+    try {
+      if (typeof App.WriteDataFileAsync !== "function") return;
+      await App.WriteDataFileAsync(
+        UI_PREFS_FILE,
+        JSON.stringify({ listDensity }, null, 2),
+      );
+    } catch {
+      // Ignore persistence failures on unsupported hosts
+    }
+  }
+
+  function setListDensity(next: ListDensity): void {
+    if (listDensity === next) return;
+    listDensity = next;
+    firePanel();
+    task.spawn(saveUiPrefs);
+  }
+
+  function focusReplyEditorDeferred(): void {
+    task.delay(0.02, () => {
+      replyEditor.Focus();
+    });
+  }
 
   function updateAppBadge(): void {
     let totalWaiting = 0;
@@ -337,6 +419,15 @@ export default plugin.defineWindow((ctx) => {
         snapshotsBySession.set(item.sessionID, nextSnap);
       }
       updateAppBadge();
+      if (
+        prev.status !== merged.status ||
+        prev.subtitle !== merged.subtitle ||
+        prev.waitingReason !== merged.waitingReason ||
+        prev.prNumber !== merged.prNumber
+      ) {
+        fireSidebar();
+        firePanel();
+      }
       return;
     }
   }
@@ -368,7 +459,7 @@ export default plugin.defineWindow((ctx) => {
       const current = getOpenThreadForActiveProject();
       if (!current || current.status !== "working") return;
       liveElapsedTick += 1;
-      changed.Fire();
+      fireTimeline();
       ensureLiveElapsedTicker();
     });
   }
@@ -381,7 +472,7 @@ export default plugin.defineWindow((ctx) => {
     const doc = Diff.Open({ sessionId, source: "git" });
     const conn = doc.Changed.Connect(() => {
       diffRevision += 1;
-      changed.Fire();
+      fireTimeline();
     });
     diffCache.set(sessionId, { sessionId, doc, conn });
     return doc;
@@ -406,7 +497,7 @@ export default plugin.defineWindow((ctx) => {
         error: null,
       });
       timelineRevision += 1;
-      changed.Fire();
+      fireTimeline();
     }
 
     task.spawn(async () => {
@@ -474,7 +565,7 @@ export default plugin.defineWindow((ctx) => {
         timelineInFlight.delete(threadID);
         timelineRevision += 1;
         ensureLiveElapsedTicker();
-        changed.Fire();
+        fireTimeline();
       }
     });
   }
@@ -565,7 +656,7 @@ export default plugin.defineWindow((ctx) => {
       } finally {
         loading = false;
         ensureLiveElapsedTicker();
-        changed.Fire();
+        fireAllUi();
         if (selectedThreadId) {
           loadThreadTimeline(selectedThreadId, true);
         }
@@ -581,7 +672,8 @@ export default plugin.defineWindow((ctx) => {
       const rawSnap = getProp(payload, "snapshot");
       if (isProjectSnapshot(rawSnap)) {
         storeSnapshot(rawSnap);
-        changed.Fire();
+        fireSidebar();
+        firePanel();
       }
     });
   }
@@ -594,7 +686,7 @@ export default plugin.defineWindow((ctx) => {
     Tabs.Open({ sessionId: project.coordinatorSessionID, focus: true });
     Layout.OpenPanel("overview");
     ensureLiveElapsedTicker();
-    changed.Fire();
+    fireAllUi();
     refreshAll(project.coordinatorSessionID);
   }
 
@@ -610,8 +702,11 @@ export default plugin.defineWindow((ctx) => {
     threadSubTab = "chat";
     replyEditor.SetText("");
     ensureLiveElapsedTicker();
-    changed.Fire();
+    firePanel();
     loadThreadTimeline(thread.id, false);
+    if (thread.status === "waiting_on_you") {
+      focusReplyEditorDeferred();
+    }
   }
 
   function openThreadInPanel(thread: ThreadRecord): void {
@@ -629,8 +724,11 @@ export default plugin.defineWindow((ctx) => {
     replyEditor.SetText("");
     Layout.OpenPanel("overview");
     ensureLiveElapsedTicker();
-    changed.Fire();
+    fireAllUi();
     loadThreadTimeline(thread.id, false);
+    if (thread.status === "waiting_on_you") {
+      focusReplyEditorDeferred();
+    }
   }
 
   function closeSelectedThread(projectId: string): void {
@@ -638,7 +736,7 @@ export default plugin.defineWindow((ctx) => {
     selectedThreadId = null;
     threadSubTab = "chat";
     ensureLiveElapsedTicker();
-    changed.Fire();
+    firePanel();
   }
 
   function openNewProjectDialog(): void {
@@ -749,6 +847,9 @@ export default plugin.defineWindow((ctx) => {
     settingsPinned = snap.project.pinned;
     settingsPaused = snap.project.paused;
     settingsCrossProject = Boolean(snap.project.allowCrossProjectMessaging);
+    settingsVerifyCommandEditor.SetText(snap.project.verifyCommand ?? "");
+    settingsAutoFixCi = Boolean(snap.project.autoFixCi);
+    settingsAutoEscalateTier = Boolean(snap.project.autoEscalateTier);
     memoryKeyEditor.SetText("");
     memoryContentEditor.SetText("");
     changed.Fire();
@@ -901,7 +1002,7 @@ export default plugin.defineWindow((ctx) => {
   ): void {
     if (removingContextId === itemId) return;
     removingContextId = itemId;
-    changed.Fire();
+    firePanel();
     task.spawn(async () => {
       try {
         let res = await Server.RpcAsync<unknown>("projects", "removeContextItem", {
@@ -930,7 +1031,7 @@ export default plugin.defineWindow((ctx) => {
         refreshAll(sessionId);
       } finally {
         removingContextId = null;
-        changed.Fire();
+        firePanel();
       }
     });
   }
@@ -976,7 +1077,7 @@ export default plugin.defineWindow((ctx) => {
       loading: true,
       error: null,
     });
-    changed.Fire();
+    firePanel();
 
     task.spawn(async () => {
       try {
@@ -1024,7 +1125,7 @@ export default plugin.defineWindow((ctx) => {
           items: [],
         });
       } finally {
-        changed.Fire();
+        firePanel();
       }
     });
   }
@@ -1085,7 +1186,7 @@ export default plugin.defineWindow((ctx) => {
       if (!confirmed) return;
 
       deletingAutomationId = automationId;
-      changed.Fire();
+      firePanel();
       try {
         let res = await Server.RpcAsync<unknown>("projects", "deleteAutomation", {
           projectID,
@@ -1108,7 +1209,7 @@ export default plugin.defineWindow((ctx) => {
         loadAutomations(projectID, true);
       } finally {
         deletingAutomationId = null;
-        changed.Fire();
+        firePanel();
       }
     });
   }
@@ -1210,7 +1311,7 @@ export default plugin.defineWindow((ctx) => {
       projects = projects.filter((item) => item.id !== project.id);
       updateAppBadge();
       ensureLiveElapsedTicker();
-      changed.Fire();
+      fireAllUi();
       Toast.Show({ title: `Proyecto "${project.name}" eliminado`, variant: "success" });
       refreshAll();
     });
@@ -1229,7 +1330,7 @@ export default plugin.defineWindow((ctx) => {
       if (!confirmed) return;
 
       deletingThreadId = thread.id;
-      changed.Fire();
+      firePanel();
       try {
         let res = await Server.RpcAsync<unknown>("projects", "deleteThread", {
           threadID: thread.id,
@@ -1269,7 +1370,7 @@ export default plugin.defineWindow((ctx) => {
       } finally {
         deletingThreadId = null;
         ensureLiveElapsedTicker();
-        changed.Fire();
+        fireAllUi();
       }
     });
   }
@@ -1277,7 +1378,7 @@ export default plugin.defineWindow((ctx) => {
   function handleSetThreadModel(thread: ThreadRecord, model: string, sessionId: string): void {
     if (settingModelThreadId === thread.id) return;
     settingModelThreadId = thread.id;
-    changed.Fire();
+    firePanel();
     task.spawn(async () => {
       try {
         const res = await Server.RpcAsync<unknown>("projects", "setThreadModel", {
@@ -1314,7 +1415,8 @@ export default plugin.defineWindow((ctx) => {
         }
       } finally {
         settingModelThreadId = null;
-        changed.Fire();
+        firePanel();
+        fireTimeline();
       }
     });
   }
@@ -1454,7 +1556,8 @@ export default plugin.defineWindow((ctx) => {
   ): void {
     if (pendingPermissionBusy.has(requestID)) return;
     pendingPermissionBusy.add(requestID);
-    changed.Fire();
+    firePanel();
+    fireTimeline();
 
     task.spawn(async () => {
       try {
@@ -1490,7 +1593,8 @@ export default plugin.defineWindow((ctx) => {
         }
       } finally {
         pendingPermissionBusy.delete(requestID);
-        changed.Fire();
+        firePanel();
+        fireTimeline();
       }
     });
   }
@@ -1498,7 +1602,7 @@ export default plugin.defineWindow((ctx) => {
   function handleCleanupIdle(projectID: string, sessionId?: string): void {
     if (cleaningMode !== null) return;
     cleaningMode = "idle";
-    changed.Fire();
+    firePanel();
 
     task.spawn(async () => {
       try {
@@ -1526,7 +1630,7 @@ export default plugin.defineWindow((ctx) => {
         }
       } finally {
         cleaningMode = null;
-        changed.Fire();
+        fireAllUi();
       }
     });
   }
@@ -1551,7 +1655,7 @@ export default plugin.defineWindow((ctx) => {
       if (!confirmed) return;
 
       cleaningMode = "resolved";
-      changed.Fire();
+      firePanel();
       try {
         const res = await Server.RpcAsync<unknown>("projects", "cleanupThreads", {
           projectID,
@@ -1578,7 +1682,7 @@ export default plugin.defineWindow((ctx) => {
         }
       } finally {
         cleaningMode = null;
-        changed.Fire();
+        fireAllUi();
       }
     });
   }
@@ -1587,7 +1691,8 @@ export default plugin.defineWindow((ctx) => {
     const msg = replyEditor.Text().trim();
     if (!msg || sendingReply) return;
     sendingReply = true;
-    changed.Fire();
+    firePanel();
+    fireTimeline();
     task.spawn(async () => {
       try {
         const res = await Server.RpcAsync<unknown>("projects", "sendToThread", {
@@ -1620,7 +1725,8 @@ export default plugin.defineWindow((ctx) => {
         }
       } finally {
         sendingReply = false;
-        changed.Fire();
+        firePanel();
+        fireTimeline();
       }
     });
   }
@@ -1642,6 +1748,7 @@ export default plugin.defineWindow((ctx) => {
     const tierFast = settingsTierFastEditor.Text().trim();
     const tierStandard = settingsTierStandardEditor.Text().trim();
     const tierHeavy = settingsTierHeavyEditor.Text().trim();
+    const verifyCommand = settingsVerifyCommandEditor.Text().trim();
     const rawMaxConcurrent = settingsMaxConcurrentEditor.Text().trim();
     const parsedMaxConcurrent = rawMaxConcurrent === "" ? 0 : Number(rawMaxConcurrent);
     if (!Number.isFinite(parsedMaxConcurrent) || parsedMaxConcurrent < 0) {
@@ -1673,9 +1780,31 @@ export default plugin.defineWindow((ctx) => {
           },
           allowCrossProjectMessaging: settingsCrossProject,
           maxConcurrentThreads,
+          verifyCommand,
+          autoFixCi: settingsAutoFixCi,
+          autoEscalateTier: settingsAutoEscalateTier,
         });
 
         // Graceful fallback if connected to an older backend schema.
+        if (!res.ok && res.status === 400) {
+          res = await Server.RpcAsync<unknown>("projects", "updateProject", {
+            projectID: snap.project.id,
+            name,
+            goal,
+            instructions,
+            pinned: settingsPinned,
+            paused: settingsPaused,
+            coordinatorModel,
+            threadModel,
+            modelTiers: {
+              fast: tierFast,
+              standard: tierStandard,
+              heavy: tierHeavy,
+            },
+            allowCrossProjectMessaging: settingsCrossProject,
+            maxConcurrentThreads,
+          });
+        }
         if (!res.ok && res.status === 400) {
           res = await Server.RpcAsync<unknown>("projects", "updateProject", {
             projectID: snap.project.id,
@@ -1714,7 +1843,7 @@ export default plugin.defineWindow((ctx) => {
         }
       } finally {
         savingSettings = false;
-        changed.Fire();
+        fireAllUi();
       }
     });
   }
@@ -1748,7 +1877,7 @@ export default plugin.defineWindow((ctx) => {
         }
       } finally {
         addingMemory = false;
-        changed.Fire();
+        fireAllUi();
       }
     });
   }
@@ -1776,7 +1905,7 @@ export default plugin.defineWindow((ctx) => {
         }
       } finally {
         memoryBusyKey = null;
-        changed.Fire();
+        fireAllUi();
       }
     });
   }
@@ -1837,7 +1966,7 @@ export default plugin.defineWindow((ctx) => {
         title: statusLabel,
         variant: "success",
       });
-      changed.Fire();
+      fireAllUi();
       refreshAll(sessionId || Sessions.Routed()?.id);
     });
   }
@@ -1978,13 +2107,21 @@ export default plugin.defineWindow((ctx) => {
   }
 
   function loadWorkspaceOverview(silent = false): void {
-    if (missionControlLoading) return;
+    if (missionControlLoading) {
+      missionControlPendingRefresh = true;
+      if (!silent) {
+        missionControlPendingSilent = false;
+      }
+      return;
+    }
     missionControlLoading = true;
+    missionControlPendingRefresh = false;
+    missionControlPendingSilent = true;
     if (!silent) {
       missionControlError = null;
     }
     missionControlRevision += 1;
-    changed.Fire();
+    fireMissionControl();
 
     task.spawn(async () => {
       try {
@@ -2002,7 +2139,13 @@ export default plugin.defineWindow((ctx) => {
       } finally {
         missionControlLoading = false;
         missionControlRevision += 1;
-        changed.Fire();
+        fireMissionControl();
+        if (missionControlPendingRefresh) {
+          const nextSilent = missionControlPendingSilent;
+          missionControlPendingRefresh = false;
+          missionControlPendingSilent = true;
+          loadWorkspaceOverview(nextSilent);
+        }
       }
     });
   }
@@ -2028,7 +2171,7 @@ export default plugin.defineWindow((ctx) => {
       error: null,
     };
     artifactPreviewRevision += 1;
-    changed.Fire();
+    firePanel();
 
     task.spawn(async () => {
       try {
@@ -2076,7 +2219,7 @@ export default plugin.defineWindow((ctx) => {
         };
       } finally {
         artifactPreviewRevision += 1;
-        changed.Fire();
+        firePanel();
       }
     });
   }
@@ -2118,7 +2261,7 @@ export default plugin.defineWindow((ctx) => {
         error: null,
       };
       artifactPreviewRevision += 1;
-      changed.Fire();
+      firePanel();
     });
   }
 
@@ -2175,12 +2318,50 @@ export default plugin.defineWindow((ctx) => {
     });
   }
 
+  function handleResolveCollision(
+    threadID: string,
+    action: "wait" | "isolate" | "dismiss",
+    otherThreadID?: string,
+  ): void {
+    task.spawn(async () => {
+      const res = await Server.RpcAsync<unknown>("projects", "resolveCollision", {
+        threadID,
+        action,
+        ...(otherThreadID ? { otherThreadID } : {}),
+      });
+      if (!res.ok) {
+        Toast.Show({
+          title: res.error ?? "No se pudo resolver la colisión",
+          variant: "error",
+        });
+        return;
+      }
+      const label =
+        action === "wait"
+          ? "Hilo en cola esperando al hermano"
+          : action === "isolate"
+            ? "Colisión marcada para aislar en worktree"
+            : "Aviso de colisión ignorado";
+      Toast.Show({ title: label, variant: "success" });
+      refreshAll(Sessions.Routed()?.id);
+    });
+  }
+
+  function handleClearFilter(): void {
+    filterEditor.SetText("");
+    firePanel();
+  }
+
   const threadViewCallbacks: ThreadViewActions = {
     onRefreshPrStatus: handleRefreshPrStatus,
     onSnoozeForMinutes: (threadId, minutes) =>
       handleSnoozeThread(threadId, minutes, Sessions.Routed()?.id),
     onUnsnoozeById: (threadId) => handleUnsnoozeThread(threadId, Sessions.Routed()?.id),
     onPreviewArtifact: openArtifactPreview,
+    getListDensity: () => listDensity,
+    setListDensity,
+    onResolveCollision: handleResolveCollision,
+    onClearFilter: handleClearFilter,
   };
 
   const contextViewCallbacks: ContextViewCallbacks = {
@@ -2243,12 +2424,12 @@ export default plugin.defineWindow((ctx) => {
     getActiveTab: () => activeTab,
     setActiveTab: (tab) => {
       activeTab = tab;
-      changed.Fire();
+      firePanel();
     },
     getThreadSubTab: () => threadSubTab,
     setThreadSubTab: (tab) => {
       threadSubTab = tab;
-      changed.Fire();
+      firePanel();
     },
     getSelectedThreadId: () => selectedThreadId,
     getLastError: () => lastError,
@@ -2323,7 +2504,7 @@ export default plugin.defineWindow((ctx) => {
     getProjectUsageState: (projectID) =>
       usageByProject.get(projectID) ?? emptyProjectUsageState(),
 
-    notifyChanged: () => changed.Fire(),
+    notifyChanged: () => fireAllUi(),
     storeSnapshot,
     refreshAll,
     openProject,
@@ -2362,6 +2543,10 @@ export default plugin.defineWindow((ctx) => {
     handleWriteMemory,
     handleDeleteMemory,
     onRefreshPrStatus: handleRefreshPrStatus,
+    getListDensity: () => listDensity,
+    setListDensity,
+    onResolveCollision: handleResolveCollision,
+    onClearFilter: handleClearFilter,
   };
 
   // Event wiring
@@ -2374,20 +2559,32 @@ export default plugin.defineWindow((ctx) => {
   });
 
   Server.OnEvent("rpc.projects.", { allServers: true }).Connect((event) => {
-    refreshAll();
-    if (missionControlOverview !== null) {
-      loadWorkspaceOverview(true);
-    }
     const evProjectId = getString(event.data, "projectID");
     if (evProjectId) {
+      pendingRpcProjectIds.add(evProjectId);
+    }
+    if (rpcProjectsDebounceTask) {
+      rpcProjectsDebounceTask.cancel();
+    }
+    rpcProjectsDebounceTask = task.delay(RPC_PROJECTS_DEBOUNCE_SEC, () => {
+      rpcProjectsDebounceTask = null;
+      const bgProjectIds = Array.from(pendingRpcProjectIds);
+      pendingRpcProjectIds.clear();
+
+      refreshAll();
+      if (missionControlOverview !== null) {
+        loadWorkspaceOverview(true);
+      }
       const routedId = Sessions.Routed()?.id;
       const activeProjectId = routedId
         ? snapshotsBySession.get(routedId)?.project.id
         : undefined;
-      if (evProjectId !== activeProjectId) {
-        refreshBackgroundProject(evProjectId);
+      for (const projectId of bgProjectIds) {
+        if (projectId !== activeProjectId) {
+          refreshBackgroundProject(projectId);
+        }
       }
-    }
+    });
   });
 
   Server.OnEvent("session.text.delta", { allServers: true }).Connect((event) => {
@@ -2418,7 +2615,7 @@ export default plugin.defineWindow((ctx) => {
       streamingStartedAt: startedAt,
     });
     timelineRevision += 1;
-    changed.Fire();
+    fireTimeline();
   });
 
   Server.OnEvent("session.step.", { allServers: true }).Connect((event) => {
@@ -2458,7 +2655,7 @@ export default plugin.defineWindow((ctx) => {
         activeToolLabel: undefined,
       });
       timelineRevision += 1;
-      changed.Fire();
+      fireTimeline();
       scheduleLiveTimelineReload(openThread.id);
       return;
     }
@@ -2478,7 +2675,7 @@ export default plugin.defineWindow((ctx) => {
       streamingStartedAt: startedAt,
     });
     timelineRevision += 1;
-    changed.Fire();
+    fireTimeline();
   });
 
   Server.OnEvent("session.", { allServers: true }).Connect((event) => {
@@ -2494,7 +2691,7 @@ export default plugin.defineWindow((ctx) => {
 
   Models.Changed.Connect(() => {
     modelsCatalogVersion += 1;
-    changed.Fire();
+    fireAllUi();
   });
 
   Sessions.RoutedChanged.Connect((session) => {
@@ -2507,6 +2704,18 @@ export default plugin.defineWindow((ctx) => {
   });
 
   ctx.Disposing.Connect(() => {
+    if (rpcProjectsDebounceTask) {
+      rpcProjectsDebounceTask.cancel();
+      rpcProjectsDebounceTask = null;
+    }
+    if (pendingLiveTimelineTask) {
+      pendingLiveTimelineTask.cancel();
+      pendingLiveTimelineTask = null;
+    }
+    if (liveElapsedTask) {
+      liveElapsedTask.cancel();
+      liveElapsedTask = null;
+    }
     for (const entry of diffCache.values()) {
       entry.conn.Disconnect();
       entry.doc.Close();
@@ -2567,6 +2776,138 @@ export default plugin.defineWindow((ctx) => {
         return;
       }
       openNewThreadDialog(snap.project.id);
+    },
+  });
+
+  ctx.AddCommand({
+    id: "next-waiting",
+    title: "Proyectos: Siguiente hilo esperando respuesta",
+    bind: "mod+alt+w",
+    editable: true,
+    run: () => {
+      const routedId = Sessions.Routed()?.id;
+      const activeSnap = routedId ? snapshotsBySession.get(routedId) : undefined;
+      const waitingThreads: ThreadRecord[] = [];
+      const seenThreadIds = new Set<string>();
+
+      const pushWaitingFromSnap = (snap: ProjectSnapshot): void => {
+        for (const thread of snap.threads) {
+          if (thread.status === "waiting_on_you" && !seenThreadIds.has(thread.id)) {
+            seenThreadIds.add(thread.id);
+            waitingThreads.push(thread);
+          }
+        }
+      };
+
+      if (activeSnap) {
+        pushWaitingFromSnap(activeSnap);
+      }
+      for (const snap of snapshotsByProject.values()) {
+        if (activeSnap && snap.project.id === activeSnap.project.id) continue;
+        pushWaitingFromSnap(snap);
+      }
+
+      if (waitingThreads.length > 0) {
+        const currentOpen = getOpenThreadForActiveProject();
+        const currentIdx = currentOpen
+          ? waitingThreads.findIndex((t) => t.id === currentOpen.id)
+          : -1;
+        const nextIdx =
+          currentIdx >= 0 ? (currentIdx + 1) % waitingThreads.length : 0;
+        const target = waitingThreads[nextIdx];
+        if (target) {
+          openThreadInPanel(target);
+          focusReplyEditorDeferred();
+          return;
+        }
+      }
+
+      const projectWithWaiting = projects.find((p) => p.waitingCount > 0);
+      if (projectWithWaiting) {
+        task.spawn(async () => {
+          const res = await Server.RpcAsync<unknown>("projects", "getProject", {
+            projectID: projectWithWaiting.id,
+          });
+          if (res.ok) {
+            const payload = unwrapRpc(res.json);
+            const rawSnap = getProp(payload, "snapshot");
+            if (isProjectSnapshot(rawSnap)) {
+              storeSnapshot(rawSnap);
+              const target = rawSnap.threads.find(
+                (t) => t.status === "waiting_on_you",
+              );
+              if (target) {
+                openThreadInPanel(target);
+                focusReplyEditorDeferred();
+                return;
+              }
+            }
+          }
+          Toast.Show({ title: "No hay hilos esperando tu respuesta" });
+        });
+        return;
+      }
+
+      Toast.Show({ title: "No hay hilos esperando tu respuesta" });
+    },
+  });
+
+  ctx.AddCommand({
+    id: "focus-search",
+    title: "Proyectos: Buscar en hilos",
+    bind: "mod+alt+f",
+    editable: true,
+    run: () => {
+      const routedId = Sessions.Routed()?.id;
+      const activeSnap = routedId ? snapshotsBySession.get(routedId) : undefined;
+      if (activeSnap) {
+        selectedThreadByProject.delete(activeSnap.project.id);
+      }
+      selectedThreadId = null;
+      artifactPreview = null;
+      artifactPreviewProjectId = null;
+      activeTab = "threads";
+      Layout.OpenPanel("overview");
+      ensureLiveElapsedTicker();
+      firePanel();
+      task.delay(0.02, () => {
+        filterEditor.Focus();
+      });
+    },
+  });
+
+  ctx.AddCommand({
+    id: "toggle-subtab",
+    title: "Proyectos: Alternar Chat / Cambios en el hilo",
+    bind: "mod+alt+c",
+    editable: true,
+    run: () => {
+      const openThread = getOpenThreadForActiveProject();
+      if (!openThread) {
+        Toast.Show({ title: "Abre un hilo para alternar entre Chat y Cambios" });
+        return;
+      }
+      threadSubTab = threadSubTab === "chat" ? "changes" : "chat";
+      Layout.OpenPanel("overview");
+      firePanel();
+    },
+  });
+
+  ctx.AddCommand({
+    id: "toggle-density",
+    title: "Proyectos: Alternar densidad cómoda / compacta",
+    bind: "mod+alt+d",
+    editable: true,
+    run: () => {
+      const next: ListDensity =
+        listDensity === "compact" ? "comfortable" : "compact";
+      setListDensity(next);
+      Toast.Show({
+        title:
+          next === "compact"
+            ? "Densidad compacta activada"
+            : "Densidad cómoda activada",
+      });
     },
   });
 
@@ -2768,6 +3109,17 @@ export default plugin.defineWindow((ctx) => {
   registerContextDialogs(ctx, app);
   registerProjectSettingsDialog(ctx, app, {
     maxConcurrentEditor: settingsMaxConcurrentEditor,
+    verifyCommandEditor: settingsVerifyCommandEditor,
+    getAutoFixCi: () => settingsAutoFixCi,
+    setAutoFixCi: (value) => {
+      settingsAutoFixCi = value;
+      changed.Fire();
+    },
+    getAutoEscalateTier: () => settingsAutoEscalateTier,
+    setAutoEscalateTier: (value) => {
+      settingsAutoEscalateTier = value;
+      changed.Fire();
+    },
   });
   registerSidebarSlot(ctx, app, {
     onOpenMissionControl: openMissionControl,
@@ -2784,7 +3136,8 @@ export default plugin.defineWindow((ctx) => {
     width: 400,
     enabled: true,
     tabTitle: () => {
-      void changed.Version();
+      void missionControlSignal.Version();
+      void sidebarSignal.Version();
       let totalWaiting = 0;
       if (missionControlOverview) {
         totalWaiting = missionControlOverview.totalWaiting;
@@ -2799,7 +3152,8 @@ export default plugin.defineWindow((ctx) => {
       loadWorkspaceOverview(missionControlOverview !== null);
     },
     render: (view, props) => {
-      const version = changed.Version();
+      const mcVer = missionControlSignal.Version();
+      const sideVer = sidebarSignal.Version();
       const routedId = Sessions.Routed()?.id ?? props.sessionId;
       const activeProjectId = routedId
         ? (snapshotsBySession.get(routedId)?.project.id ?? null)
@@ -2810,7 +3164,7 @@ export default plugin.defineWindow((ctx) => {
 
       return view.Memo(
         "mission-control-panel",
-        `${version}:${missionControlRevision}:${missionControlLoading}:${missionControlError ?? ""}:${activeProjectId ?? ""}`,
+        `${mcVer}:${sideVer}:${missionControlRevision}:${missionControlLoading}:${missionControlError ?? ""}:${activeProjectId ?? ""}`,
         () =>
           renderMissionControlView(
             view,
@@ -2865,7 +3219,8 @@ export default plugin.defineWindow((ctx) => {
     width: 390,
     enabled: true,
     tabTitle: (sessionId) => {
-      void changed.Version();
+      void panelSignal.Version();
+      void sidebarSignal.Version();
       const snap = snapshotsBySession.get(sessionId);
       if (!snap) return "Hilos";
       const waiting = snap.threads.filter((t) => t.status === "waiting_on_you").length;
@@ -2875,7 +3230,8 @@ export default plugin.defineWindow((ctx) => {
       return "Hilos";
     },
     render: (view, props) => {
-      const version = changed.Version();
+      const panelVer = panelSignal.Version();
+      const sideVer = sidebarSignal.Version();
       if (props.sessionId && props.sessionId !== lastLoadedSessionId && !loading) {
         refreshAll(props.sessionId);
       }
@@ -2887,8 +3243,17 @@ export default plugin.defineWindow((ctx) => {
         snap && activeSelectedId
           ? (snap.threads.find((t) => t.id === activeSelectedId) ?? null)
           : null;
+      const isPreviewOpen = Boolean(
+        artifactPreview &&
+          snap &&
+          (!artifactPreviewProjectId || artifactPreviewProjectId === snap.project.id),
+      );
+      const isThreadDetailOpen = Boolean(selectedThread && !isPreviewOpen);
+      const timelineVer = isThreadDetailOpen ? timelineSignal.Version() : 0;
       const workingTick =
-        selectedThread && selectedThread.status === "working" ? liveElapsedTick : 0;
+        isThreadDetailOpen && selectedThread && selectedThread.status === "working"
+          ? liveElapsedTick
+          : 0;
       const filterText = filterEditor.Text();
 
       const autoState =
@@ -2903,9 +3268,13 @@ export default plugin.defineWindow((ctx) => {
         ? `${artifactPreviewRevision}:${artifactPreview.artifact.id}:${artifactPreview.loading}:${artifactPreview.missing}:${artifactPreview.error ?? ""}`
         : "none";
 
+      const detailTimelineRevision = isThreadDetailOpen ? timelineRevision : 0;
+      const detailDiffRevision = isThreadDetailOpen ? diffRevision : 0;
+      const detailReplyVer = isThreadDetailOpen ? replyEditor.Version() : 0;
+
       return view.Memo(
         "overview-panel",
-        `${props.sessionId}:${activeTab}:${threadSubTab}:${activeSelectedId ?? ""}:${previewKey}:${filterEditor.Version()}:${replyEditor.Version()}:${version}:${timelineRevision}:${modelsCatalogVersion}:${diffRevision}:${workingTick}:${projects.length}:${loading}:${sendingReply}:${cleaningMode ?? ""}:${settingModelThreadId ?? ""}:${deletingThreadId ?? ""}:${removingContextId ?? ""}:${deletingAutomationId ?? ""}:${autoKey}:${pendingPermissionBusy.size}:${lastError ?? ""}`,
+        `${props.sessionId}:${activeTab}:${threadSubTab}:${activeSelectedId ?? ""}:${listDensity}:${previewKey}:${filterEditor.Version()}:${detailReplyVer}:${panelVer}:${sideVer}:${timelineVer}:${detailTimelineRevision}:${modelsCatalogVersion}:${detailDiffRevision}:${workingTick}:${projects.length}:${loading}:${sendingReply}:${cleaningMode ?? ""}:${settingModelThreadId ?? ""}:${deletingThreadId ?? ""}:${removingContextId ?? ""}:${deletingAutomationId ?? ""}:${autoKey}:${pendingPermissionBusy.size}:${lastError ?? ""}`,
         () => {
           // Non-project session fallback
           if (!snap) {
@@ -3010,7 +3379,7 @@ export default plugin.defineWindow((ctx) => {
                 artifactPreview = null;
                 artifactPreviewProjectId = null;
                 artifactPreviewRevision += 1;
-                changed.Fire();
+                firePanel();
               },
               onCopy: (content) => {
                 System.CopyText(content);
@@ -3081,7 +3450,7 @@ export default plugin.defineWindow((ctx) => {
                     if (nextTab === "automations") {
                       loadAutomations(snap.project.id);
                     }
-                    changed.Fire();
+                    firePanel();
                   }),
                 }),
                 ui.row({ align: "center", gap: 1, pb: 4, shrink: false }, [
@@ -3145,6 +3514,14 @@ export default plugin.defineWindow((ctx) => {
                             title: "Refrescar",
                             icon: "refresh",
                           },
+                          {
+                            id: "toggle-density",
+                            title:
+                              listDensity === "compact"
+                                ? "Densidad: Cómoda"
+                                : "Densidad: Compacta",
+                            icon: "bullet-list",
+                          },
                           { kind: "separator" },
                           {
                             id: "cleanup-idle",
@@ -3173,6 +3550,10 @@ export default plugin.defineWindow((ctx) => {
                         openProjectSettings(snap);
                       } else if (picked === "refresh") {
                         refreshAll(props.sessionId);
+                      } else if (picked === "toggle-density") {
+                        setListDensity(
+                          listDensity === "compact" ? "comfortable" : "compact",
+                        );
                       } else if (picked === "cleanup-idle") {
                         handleCleanupIdle(snap.project.id, props.sessionId);
                       } else if (picked === "delete-resolved") {
@@ -3190,7 +3571,6 @@ export default plugin.defineWindow((ctx) => {
                         key: "filter-threads",
                         editor: filterEditor,
                         placeholder: "Buscar hilos...",
-                        size: "small",
                         icon: "magnifying-glass",
                         clearable: filterText.length > 0,
                       }),
@@ -3260,5 +3640,6 @@ export default plugin.defineWindow((ctx) => {
     },
   });
 
+  task.spawn(loadUiPrefs);
   refreshAll();
 });

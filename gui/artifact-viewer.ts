@@ -229,7 +229,7 @@ export function renderArtifactPreview(
                         ui.markdown({
                           key: `artifact-md-${artifact.id}`,
                           source: preview.content,
-                          size: "small",
+                          size: 12,
                           selectable: true,
                         }),
                       ]

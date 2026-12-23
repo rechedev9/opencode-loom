@@ -1,6 +1,6 @@
 {
   "name": "opencode-loom",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "packageManager": "pnpm@11.22.0",
   "description": "Weave parallel coding threads from one Project Coordinator inside OpenCode V2 and OpenCode Desktop (Rune).",
   "license": "MIT",
@@ -40,7 +40,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "typecheck:gui": "tsc -p gui/tsconfig.json --noEmit",
-    "test": "node --test src/**/*.test.ts",
+    "test": "node --experimental-strip-types --test src/**/*.test.ts",
     "check": "pnpm run typecheck && pnpm run typecheck:gui && pnpm test"
   },
   "dependencies": {

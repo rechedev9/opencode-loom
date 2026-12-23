@@ -95,6 +95,10 @@ export const ProjectsRpc = Rpc.define({
           },
           allowCrossProjectMessaging: { type: "boolean" },
           maxConcurrentThreads: { type: "number" },
+          verifyCommand: { type: "string" },
+          verifyTimeoutMs: { type: "number" },
+          autoFixCi: { type: "boolean" },
+          autoEscalateTier: { type: "boolean" },
         },
         required: ["projectID"],
         additionalProperties: false,
@@ -933,6 +937,40 @@ export const ProjectsRpc = Rpc.define({
           type: "object",
           properties: { projectID: { type: "string" } },
           required: ["projectID"],
+          additionalProperties: false,
+        },
+      },
+    },
+    resolveCollision: {
+      input: {
+        type: "object",
+        properties: {
+          threadID: { type: "string" },
+          action: { type: "string", enum: ["wait", "isolate", "dismiss"] },
+          otherThreadID: { type: "string" },
+        },
+        required: ["threadID", "action"],
+        additionalProperties: false,
+      },
+      output: {
+        type: "object",
+        properties: {
+          thread: anyObjectSchema,
+        },
+        required: ["thread"],
+        additionalProperties: false,
+      },
+      errors: {
+        not_found: {
+          type: "object",
+          properties: { threadID: { type: "string" } },
+          required: ["threadID"],
+          additionalProperties: false,
+        },
+        invalid_input: {
+          type: "object",
+          properties: { reason: { type: "string" } },
+          required: ["reason"],
           additionalProperties: false,
         },
       },

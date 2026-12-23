@@ -13,6 +13,9 @@
 - **Concurrency queue & dependencies:** per-project `maxConcurrentThreads` queues extra threads until a slot frees up, and threads can wait on prerequisites with `dependsOn`. When threads share a directory (`isolate: false`), a file-collision guard detects overlapping edits before they clobber each other.
 - **Snooze, reminders & rate-limit recovery:** defer a thread with `snoozeThread` / `project_snooze_thread` to get reminded later, and let the event loop back off and retry when a provider rate-limits (HTTP `429`).
 - **PR Watcher & project templates:** watch linked PRs with their CI and merge status, and start new projects from reusable templates.
+- **Security hardening (v0.7):** artifact save/read paths are confined to the project directory (blocking `..`, absolute and symlink escapes), tools enforce the caller's Coordinator/worker role, automatic wake-ups and retries are bounded by anti-loop guards, and `HANDOFF.md` exports redact tokens, API keys, and credential-like values.
+- **Closed-loop orchestration (v0.7):** an optional per-project `verifyCommand` gate checks work before `ready_for_review`, failing PR checks trigger CI auto-fix nudges to the owning thread, `dependsOn` threads automatically receive a fan-in of their prerequisites' outcomes, stalled threads auto-escalate `fast → standard → heavy`, and shared-directory collisions come with guided resolution options.
+- **Fast state & UI (v0.7):** `ProjectStore` serves reads from an O(1) in-memory cache invalidated on every mutation, Rune updates granular signals instead of re-rendering whole snapshots, and a compact thread-panel mode plus new shortcuts (`Mod+Alt+W` / `F` / `C` / `D`) keep large projects snappy.
 - **Session to project in one click:** the session menu includes **Convertir/Mover a proyecto** to adopt an existing session as a Coordinator or thread.
 - **Terminal companion (`./tui`):** a lightweight OpenCode TUI plugin that adds **OpenCode Loom** commands to the command palette to browse projects and active threads, open Mission Control, export a handoff, clean up idle threads, create projects, and refresh PR status without leaving the terminal.
 - **Local-first & multi-model:** runs on your machine with all your local MCP servers, git hooks, and skills. Route threads by tier (**`fast` / `standard` / `heavy`**) or switch any thread's model on the fly, with real per-thread token & cost tracking.
@@ -63,7 +66,9 @@ In **OpenCode Desktop**, open **Settings → Extensions → Plugins**, approve *
 | **Coordinator & Threads** | `project_spawn_thread`, `project_send_to_thread`, `project_read_thread`, `project_report_status`, `project_resolve_thread`, `project_cleanup_threads`, `project_snooze_thread`, automatic `↩` wake-ups via `ctx.session.synthetic` |
 | **Mission Control (v0.6)** | Unified cross-project inbox of threads needing attention (`getWorkspaceOverview`, `project_workspace_overview`), concurrency queue (`maxConcurrentThreads`), dependencies (`dependsOn`), shared-directory collision guard, and `429` rate-limit backoff |
 | **Live Thread View (Rune)** | 3-zone layout (slim header + scrollable timeline & checklist + pinned composer), `Chat \| Cambios` native `ui.diffView`, inline `Aprobar / Denegar` permission cards, floating `#PR` pill, per-thread model picker |
-| **Model Routing & Usage** | Per-project `fast` / `standard` / `heavy` model tiers, Coordinator vs thread default models, live token & USD usage breakdown (`getProjectUsage`) |
+| **Model Routing & Usage** | Per-project `fast` / `standard` / `heavy` model tiers, automatic tier escalation on stuck/failed threads (v0.7), Coordinator vs thread default models, live token & USD usage breakdown (`getProjectUsage`) |
+| **Security & Guardrails (v0.7)** | Project-confined artifact paths, role checks on tools, anti-loop bounds on automatic wake-ups/retries, secret redaction in `HANDOFF.md` |
+| **Orchestration (v0.7)** | `verifyCommand` gate, CI auto-fix for failing linked PRs, automatic fan-in into `dependsOn` threads, guided collision resolution |
 | **Context, Memory & Artifacts** | Live `<context>` injection (`ctx.session.instructions.entry.put`), shared `MEMORY.md`, interactive `Contexto` links opened via `Workspace`, `project_save_artifact`, embedded artifact viewer (`readArtifactContent`), and `HANDOFF.md` export (`exportProjectHandoff`) |
 | **Decisions, Automations & Cross-Project** | `project_ask_decision` (`ctx.session.form`), `Programadas` tab & `project_schedule_task` (`ctx.experimental.automation`), `project_message_project`, desktop notifications & taskbar badge (`App.SetBadge`) |
 | **PR Watcher, Templates & Session Menu** | Linked PRs with CI and merge state, reusable project templates, and the **Convertir/Mover a proyecto** action in the session menu |
@@ -74,9 +79,30 @@ In **OpenCode Desktop**, open **Settings → Extensions → Plugins**, approve *
 ## Shortcuts & Slash Commands
 
 - `Ctrl/Cmd + Shift + P` — Toggle the right-hand **Hilos** panel
+- `Mod + Alt + W` — Toggle the right-hand **Hilos** panel (`Mod` is `Ctrl` on Windows/Linux, `Cmd` on macOS)
+- `Mod + Alt + F` — Fork the current thread
+- `Mod + Alt + C` — Toggle compact mode for the thread view
+- `Mod + Alt + D` — Open the **Cambios** (diff) view
 - `/new-project` — Open the New Project dialog
 - `/btw <task>` — Spin a side task into its own parallel thread without derailing the current chat
 - `/fork [note]` — Fork the current thread/session into a new parallel thread
+
+---
+
+## Migrating from Claude Projects
+
+Already organize work as a **Claude Project** with custom instructions, knowledge files, and a main chat? Here is the short map to `opencode-loom`:
+
+| Claude Projects | `opencode-loom` |
+|---|---|
+| Project + custom instructions | Project + standing instructions (`project` → **⚙ Ajustes**) |
+| Project knowledge / files | `Contexto` links (local files, folders, URLs) + shared `MEMORY.md` |
+| Main project chat | **Project Coordinator** chat |
+| Separate chats for sub-tasks | Parallel worker **threads** (`project_spawn_thread`, `/btw`, `/fork`) |
+| Copy-pasting results between chats | `dependsOn` fan-in, inline thread pills, linked PRs, and thread deliverables in **Overview** |
+| "Where did I leave off?" | `HANDOFF.md` export (`exportProjectHandoff`) and **Mission Control** (`/loom-inbox`) |
+
+To adopt work you already started in Claude, copy your project instructions into **⚙ Ajustes**, add your reusable files under **Contexto**, move durable facts into `MEMORY.md`, then drop the current task into the Coordinator chat. You can also adopt an existing OpenCode session via **Convertir/Mover a proyecto** in the session menu instead of starting from scratch.
 
 ---
 
@@ -99,7 +125,7 @@ The companion talks only to the existing `ProjectsRpc` contract (`listProjects`,
 
 ## Development
 
-Requires **Node.js 22+**, **pnpm**, and **OpenCode V2 (`2.6.x`)**.
+Requires **Node.js 22+** (CI tests Node 22 and 24 on Ubuntu and Windows), **pnpm**, and **OpenCode V2 (`2.6.x`)**. The `test` script passes `--experimental-strip-types` explicitly so TypeScript tests run on both Node 22 and Node 24+; on Windows CI the matrix also sets `NODE_OPTIONS=--experimental-strip-types` for Node 22 and runs `pnpm pack --dry-run` to validate the published package.
 
 ```sh
 git clone https://github.com/rechedev9/opencode-loom.git

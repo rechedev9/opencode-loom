@@ -1,7 +1,7 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "opencode-projects"
 name = "OpenCode Loom"
-version = "0.6.0"
+version = "0.7.0"
 contract = "1.23"
 entry = "init.ts"
 description = "Project Coordinator chat with parallel worktree threads, shared memory, context, diffs, automations, and artifacts."

@@ -23,6 +23,8 @@ export interface ThreadPrInfo {
   readonly reviewDecision?: string;
   readonly mergeQueue?: boolean;
   readonly title?: string;
+  readonly headSha?: string;
+  readonly failingChecks?: readonly string[];
   readonly checkedAt: number;
 }
 
@@ -135,6 +137,10 @@ export interface ThreadRecord {
   readonly touchedFiles?: readonly string[];
   readonly collisions?: readonly FileCollisionWarning[];
   readonly rateLimitedUntil?: number;
+  readonly verifyAttempts?: number;
+  readonly ciAutoFixAttempts?: number;
+  readonly lastCiAutoFixSha?: string;
+  readonly escalationCount?: number;
   readonly launchedByMessageID?: string;
   readonly usage?: TokenCostSummary;
   readonly createdAt: number;
@@ -157,6 +163,10 @@ export interface ProjectRecord {
   readonly threadModel?: ModelSelection;
   readonly modelTiers?: ProjectModelTiers;
   readonly allowCrossProjectMessaging?: boolean;
+  readonly verifyCommand?: string;
+  readonly verifyTimeoutMs?: number;
+  readonly autoFixCi?: boolean;
+  readonly autoEscalateTier?: boolean;
   readonly contextItems: readonly ContextItem[];
   readonly memory: readonly MemoryEntry[];
   readonly artifacts: readonly ArtifactRecord[];

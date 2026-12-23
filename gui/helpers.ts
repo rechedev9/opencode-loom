@@ -529,6 +529,8 @@ export function parsePrInfo(raw: unknown): ThreadPrInfo | undefined {
   const reviewDecision = getString(raw, "reviewDecision");
   const mergeQueue = getBool(raw, "mergeQueue");
   const title = getString(raw, "title");
+  const headSha = getString(raw, "headSha");
+  const failingChecks = parseStringArray(getProp(raw, "failingChecks"));
   const checkedAt = getNumber(raw, "checkedAt") ?? 0;
 
   return {
@@ -537,6 +539,8 @@ export function parsePrInfo(raw: unknown): ThreadPrInfo | undefined {
     ...(reviewDecision !== undefined ? { reviewDecision } : {}),
     ...(mergeQueue !== undefined ? { mergeQueue } : {}),
     ...(title !== undefined ? { title } : {}),
+    ...(headSha !== undefined ? { headSha } : {}),
+    ...(failingChecks !== undefined && failingChecks.length > 0 ? { failingChecks } : {}),
     checkedAt,
   };
 }
@@ -1137,6 +1141,65 @@ export function emptyProjectUsageState(): ProjectUsageState {
     error: null,
     usage: null,
   };
+}
+
+export function renderEmptyState(opts: {
+  icon: IconName;
+  title: string;
+  body: string;
+  actionLabel?: string;
+  actionIcon?: IconName;
+  onAction?: UiHandler;
+  secondaryLabel?: string;
+  onSecondary?: UiHandler;
+}): UiNode {
+  const actions: UiNode[] = [];
+  if (opts.actionLabel && opts.onAction) {
+    actions.push(
+      ui.button({
+        text: opts.actionLabel,
+        ...(opts.actionIcon ? { icon: opts.actionIcon } : {}),
+        size: "small",
+        variant: "primary",
+        onPress: opts.onAction,
+      }),
+    );
+  }
+  if (opts.secondaryLabel && opts.onSecondary) {
+    actions.push(
+      ui.button({
+        text: opts.secondaryLabel,
+        size: "small",
+        variant: "ghost",
+        onPress: opts.onSecondary,
+      }),
+    );
+  }
+
+  return ui.col({ w: "full", py: 20, px: 12, align: "center", gap: 8 }, [
+    ui.icon(opts.icon, { size: 20, color: "icon-weaker" }),
+    ui.text(opts.title, {
+      size: 12,
+      weight: "medium",
+      color: "text-weak",
+      textAlign: "center",
+    }),
+    ...(opts.body
+      ? [
+          ui.text(opts.body, {
+            size: 11,
+            color: "text-weaker",
+            textAlign: "center",
+            wrap: true,
+          }),
+        ]
+      : []),
+    ...(actions.length > 0
+      ? [
+          ui.row({ align: "center", justify: "center", gap: 6, pt: 2, wrap: true }, actions),
+        ]
+      : []),
+  ]);
 }
 
 export function resolveTargetPath(target: string, baseDir: string): string {

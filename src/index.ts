@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { exec, execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -17,12 +17,21 @@ import {
 import { deriveThreadTransitionFromPr, fetchPrInfo } from "./pr-watcher.ts";
 import {
   areDependenciesSatisfied,
+  buildFanInContext,
   findFileCollision,
   isSnoozeExpired,
+  nextEscalationTier,
   normalizeRepoFilePath,
   pickRunnableQueuedThreads,
 } from "./queue.ts";
 import { ProjectsRpc } from "./rpc.ts";
+import {
+  CrossProjectLoopGuard,
+  isCoordinatorOnlyTool,
+  NotifyCooldownGuard,
+  redactSensitiveText,
+  resolveSafeArtifactPath,
+} from "./security.ts";
 import { ProjectStore } from "./store.ts";
 import type {
   ActiveStepInfo,
@@ -46,6 +55,7 @@ import type {
   WorkspaceOverview,
 } from "./types.ts";
 
+const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
 const PROJECT_CONTEXT_KEY = "opencode-projects.state";
 const PR_URL_PATTERN = /https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/(\d+)/;
@@ -58,6 +68,8 @@ const PR_WATCHER_INTERVAL_MS = 90 * 1000;
 const SNOOZE_CHECK_INTERVAL_MS = 30 * 1000;
 const MAX_TOUCHED_FILES = 60;
 const MAX_ARTIFACT_BYTES = 65536;
+const DEFAULT_VERIFY_TIMEOUT_MS = 120 * 1000;
+const MAX_VERIFY_ERROR_CHARS = 4000;
 const DEFAULT_RATE_LIMIT_DELAY_MS = 60 * 1000;
 const RATE_LIMIT_MESSAGE_PATTERN = /rate[\s_-]*limit|too many requests|quota|\b429\b/i;
 const TECHNICAL_NOISE_PATTERNS = [/^Instructions updated\b/i, /^Herramientas:\s*/i];
@@ -89,7 +101,7 @@ export interface ProjectsPluginContext {
     | "update"
     | "context"
   > &
-    Partial<Pick<Plugin.Context["session"], "hook">> & {
+    Partial<Pick<Plugin.Context["session"], "hook" | "move">> & {
       readonly form: Pick<Plugin.Context["session"]["form"], "list" | "get" | "reply"> &
         Partial<Pick<Plugin.Context["session"]["form"], "create">>;
       readonly instructions: {
@@ -759,14 +771,54 @@ function extractSessionID(event: unknown): string | undefined {
   return readString(event, "sessionID") ?? readString(prop(event, "data"), "sessionID");
 }
 
+async function runVerifyCommand(
+  command: string,
+  cwd: string,
+  timeoutMs: number,
+): Promise<{ readonly ok: true } | { readonly ok: false; readonly output: string }> {
+  try {
+    await execAsync(command, {
+      cwd,
+      timeout: timeoutMs,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    return { ok: true };
+  } catch (error) {
+    const stdout = readString(error, "stdout")?.trim() ?? "";
+    const stderr = readString(error, "stderr")?.trim() ?? "";
+    const message = error instanceof Error ? error.message.trim() : String(error).trim();
+    const parts = [stderr, stdout].filter(Boolean);
+    const rawOutput =
+      parts.length > 0 ? parts.join("\n\n") : message || "Verification command failed";
+    const redacted = redactSensitiveText(rawOutput);
+    const truncated =
+      redacted.length > MAX_VERIFY_ERROR_CHARS
+        ? `${redacted.slice(0, MAX_VERIFY_ERROR_CHARS - 16)}\n...[truncado]`
+        : redacted;
+    return { ok: false, output: truncated };
+  }
+}
+
 export async function setupProjectsPlugin(
   ctx: ProjectsPluginContext,
   store: ProjectStore = new ProjectStore(),
 ): Promise<() => Promise<void>> {
     const disposables: Array<() => Promise<void> | void> = [];
+    const controller = new AbortController();
+    disposables.push(() => controller.abort());
+    const backgroundTasks = new Set<Promise<void>>();
+    const trackBackground = (task: Promise<void>): void => {
+      backgroundTasks.add(task);
+      void task.finally(() => {
+        backgroundTasks.delete(task);
+      });
+    };
     const notifiedInCurrentTurn = new Set<string>();
     const turnStartedAtByThread = new Map<string, number>();
     const stepStartedAtByThread = new Map<string, number>();
+    const verifyInFlight = new Set<string>();
+    const crossProjectLoopGuard = new CrossProjectLoopGuard();
+    const notifyCooldownGuard = new NotifyCooldownGuard();
 
     const markTurnStarted = (threadID: string, timestamp: number = Date.now()): void => {
       notifiedInCurrentTurn.delete(threadID);
@@ -823,15 +875,21 @@ export async function setupProjectsPlugin(
       if (options?.deduplicate && wasNotifiedInCurrentTurn(thread)) {
         return false;
       }
+      const cooldown = notifyCooldownGuard.checkAndRecord(thread.id, thread.status);
+      if (!cooldown.allowed) {
+        return false;
+      }
 
+      const safeHeadline = redactSensitiveText(headline);
+      const safeDetails = details !== undefined ? redactSensitiveText(details) : undefined;
       const lines = [
         `↩ Thread update: "${thread.title}" (${thread.id})`,
         `Status: ${thread.status}`,
-        headline,
+        safeHeadline,
       ];
       if (thread.branch) lines.push(`Branch: ${thread.branch}`);
       if (thread.prUrl) lines.push(`PR: ${thread.prUrl}`);
-      if (details) lines.push("", details);
+      if (safeDetails) lines.push("", safeDetails);
 
       try {
         await ctx.session.synthetic({
@@ -864,6 +922,42 @@ export async function setupProjectsPlugin(
 
     const emitChange = async (projectID: string, reason: string, threadID?: string): Promise<void> => {
       await rpcReg.events.emit("updated", threadID ? { projectID, threadID, reason } : { projectID, reason });
+    };
+
+    const clearCollisionsWithThread = async (
+      projectID: string,
+      finishedThreadIDs: readonly string[],
+    ): Promise<void> => {
+      if (controller.signal.aborted || finishedThreadIDs.length === 0) return;
+      const finishedSet = new Set(finishedThreadIDs);
+      const threads = await store.listThreads(projectID);
+      if (controller.signal.aborted) return;
+      let clearedAny = false;
+      for (const sibling of threads) {
+        if (controller.signal.aborted) return;
+        const hasTargetCollision =
+          sibling.collisions !== undefined &&
+          sibling.collisions.some((item) => finishedSet.has(item.otherThreadID));
+        if (!hasTargetCollision) continue;
+
+        const updated = await store.mutateThread(sibling.id, (current) => {
+          const existing = current.collisions ?? [];
+          const remaining = existing.filter((item) => !finishedSet.has(item.otherThreadID));
+          if (remaining.length === existing.length) return undefined;
+          return {
+            ...current,
+            collisions: remaining.length > 0 ? remaining : undefined,
+            updatedAt: Date.now(),
+          };
+        });
+        if (updated) {
+          clearedAny = true;
+          await emitChange(projectID, "collisions_cleared", updated.id);
+        }
+      }
+      if (clearedAny) {
+        await syncCoordinatorContext(projectID);
+      }
     };
 
     const createProject = async (input: {
@@ -1223,17 +1317,24 @@ export async function setupProjectsPlugin(
           await syncWorkerContext(snapshot.project, started);
 
           let activeThread = started;
+          const fanInContext =
+            activeThread.dependsOn && activeThread.dependsOn.length > 0
+              ? buildFanInContext(activeThread, snapshot.threads, snapshot.project.artifacts)
+              : "";
+          const initialPrompt = fanInContext
+            ? `${fanInContext}\n\n${activeThread.goal}`
+            : activeThread.goal;
           try {
             await ctx.session.prompt({
               sessionID: activeThread.sessionID,
-              text: activeThread.goal,
+              text: initialPrompt,
             });
           } catch {
             try {
               activeThread = await recreateWorkerSession(activeThread, snapshot.project);
               await ctx.session.prompt({
                 sessionID: activeThread.sessionID,
-                text: activeThread.goal,
+                text: initialPrompt,
               });
             } catch {
               const failed = await store.mutateThread(activeThread.id, (current) => ({
@@ -1384,9 +1485,16 @@ export async function setupProjectsPlugin(
           notifiedInCurrentTurn.delete(thread.id);
           turnStartedAtByThread.delete(thread.id);
           stepStartedAtByThread.delete(thread.id);
+          notifyCooldownGuard.clear(thread.id);
           deletedIDs.push(thread.id);
         }
         const affected = await store.deleteThreads(deletedIDs);
+        const deletedSet = new Set(deletedIDs);
+        if (
+          threads.some((t) => t.collisions?.some((c) => deletedSet.has(c.otherThreadID)))
+        ) {
+          await clearCollisionsWithThread(project.id, deletedIDs);
+        }
         await syncCoordinatorContext(project.id);
         await emitChange(project.id, "threads_deleted");
         await drainProjectQueue(project.id);
@@ -1418,6 +1526,12 @@ export async function setupProjectsPlugin(
         }
       }
       if (resolvedIDs.length > 0) {
+        const resolvedSet = new Set(resolvedIDs);
+        if (
+          threads.some((t) => t.collisions?.some((c) => resolvedSet.has(c.otherThreadID)))
+        ) {
+          await clearCollisionsWithThread(project.id, resolvedIDs);
+        }
         await syncCoordinatorContext(project.id);
         await emitChange(project.id, "threads_cleaned");
         await drainProjectQueue(project.id);
@@ -1448,6 +1562,7 @@ export async function setupProjectsPlugin(
       }));
       if (!updated) return undefined;
 
+      await clearCollisionsWithThread(updated.projectID, [updated.id]);
       await syncCoordinatorContext(updated.projectID);
       await emitChange(updated.projectID, "thread_snoozed", updated.id);
       await drainProjectQueue(updated.projectID);
@@ -1618,41 +1733,110 @@ export async function setupProjectsPlugin(
         const prevCheckStatus = thread.prInfo?.checkStatus;
         const prevStatus = thread.status;
 
+        const shouldAutoFixCi =
+          project.autoFixCi === true &&
+          prInfo.state === "OPEN" &&
+          prInfo.checkStatus === "failing" &&
+          prInfo.headSha !== undefined &&
+          prInfo.headSha !== thread.lastCiAutoFixSha &&
+          (thread.ciAutoFixAttempts ?? 0) < 2;
+
         const updated = await store.mutateThread(thread.id, (current) => {
           const transition = deriveThreadTransitionFromPr(
             current.status,
             prInfo,
             current.prNumber,
           );
-          const nextStatus = transition.nextStatus ?? current.status;
-          const nextSubtitle = transition.subtitle ?? current.subtitle;
-          const nextWaitingReason =
-            transition.nextStatus !== undefined
+          const nextStatus = shouldAutoFixCi
+            ? "working"
+            : (transition.nextStatus ?? current.status);
+          const nextSubtitle = shouldAutoFixCi
+            ? "Auto-fix de CI en curso"
+            : (transition.subtitle ?? current.subtitle);
+          const nextWaitingReason = shouldAutoFixCi
+            ? undefined
+            : transition.nextStatus !== undefined
               ? transition.waitingReason
               : current.waitingReason;
+          const nextAttempts = shouldAutoFixCi
+            ? (current.ciAutoFixAttempts ?? 0) + 1
+            : current.ciAutoFixAttempts;
+          const nextSha = shouldAutoFixCi ? prInfo.headSha : current.lastCiAutoFixSha;
           const changed =
             nextStatus !== current.status ||
             nextSubtitle !== current.subtitle ||
             nextWaitingReason !== current.waitingReason ||
+            nextAttempts !== current.ciAutoFixAttempts ||
+            nextSha !== current.lastCiAutoFixSha ||
             current.prInfo?.state !== prInfo.state ||
             current.prInfo?.checkStatus !== prInfo.checkStatus ||
             current.prInfo?.reviewDecision !== prInfo.reviewDecision ||
             current.prInfo?.mergeQueue !== prInfo.mergeQueue ||
-            current.prInfo?.title !== prInfo.title;
+            current.prInfo?.title !== prInfo.title ||
+            current.prInfo?.headSha !== prInfo.headSha;
           return {
             ...current,
             status: nextStatus,
             subtitle: nextSubtitle,
             waitingReason: nextWaitingReason,
+            ciAutoFixAttempts: nextAttempts,
+            lastCiAutoFixSha: nextSha,
             prInfo,
             updatedAt: changed ? Date.now() : current.updatedAt,
           };
         });
 
         if (!updated) continue;
-        updatedThreads.push(updated);
 
-        const transition = deriveThreadTransitionFromPr(prevStatus, prInfo, updated.prNumber);
+        let finalThread = updated;
+        if (shouldAutoFixCi) {
+          const prLabel =
+            finalThread.prNumber !== undefined && Number.isFinite(finalThread.prNumber)
+              ? `PR #${finalThread.prNumber}`
+              : "PR";
+          const checksList =
+            prInfo.failingChecks && prInfo.failingChecks.length > 0
+              ? prInfo.failingChecks.map((name) => `- ${name}`).join("\n")
+              : "- (sin nombres de checks disponibles; revisa `gh pr checks`)";
+          const fixPrompt = `Los checks de CI están fallando en ${prLabel}${prInfo.headSha ? ` (commit ${prInfo.headSha.slice(0, 7)})` : ""}:\n${checksList}\n\nInvestiga los fallos, corrige el código o los tests y haz push a la rama.`;
+          try {
+            markTurnStarted(finalThread.id);
+            if (!finalThread.sessionID) {
+              finalThread = await recreateWorkerSession(finalThread, project);
+            }
+            try {
+              await ctx.session.prompt({
+                sessionID: finalThread.sessionID,
+                text: fixPrompt,
+              });
+            } catch {
+              finalThread = await recreateWorkerSession(finalThread, project);
+              await ctx.session.prompt({
+                sessionID: finalThread.sessionID,
+                text: fixPrompt,
+              });
+            }
+          } catch {
+            const reverted = await store.mutateThread(finalThread.id, (current) => ({
+              ...current,
+              status: "waiting_on_you",
+              waitingReason: `CI fallando en ${prLabel}`,
+              subtitle: "CI fallando",
+              updatedAt: Date.now(),
+            }));
+            if (reverted) {
+              finalThread = reverted;
+            }
+          }
+        }
+
+        updatedThreads.push(finalThread);
+
+        if (finalThread.status === "resolved") {
+          await clearCollisionsWithThread(project.id, [finalThread.id]);
+        }
+
+        const transition = deriveThreadTransitionFromPr(prevStatus, prInfo, finalThread.prNumber);
         const becameMerged =
           prInfo.state === "MERGED" && prevState !== "MERGED" && prevStatus !== "resolved";
         const becameFailing =
@@ -1660,8 +1844,11 @@ export async function setupProjectsPlugin(
           prInfo.checkStatus === "failing" &&
           prevCheckStatus !== "failing";
 
-        if ((becameMerged || becameFailing) && transition.notifyHeadline) {
-          notifications.push({ thread: updated, headline: transition.notifyHeadline });
+        if (
+          (becameMerged || (becameFailing && finalThread.status === "waiting_on_you")) &&
+          transition.notifyHeadline
+        ) {
+          notifications.push({ thread: finalThread, headline: transition.notifyHeadline });
         }
       }
 
@@ -1815,6 +2002,18 @@ export async function setupProjectsPlugin(
       disposables.push(() => commandReg.dispose());
     }
 
+    const rejectIfWorkerSession = async (
+      toolName: string,
+      sessionID: string,
+    ): Promise<{ content: string } | undefined> => {
+      if (!isCoordinatorOnlyTool(toolName)) return undefined;
+      const workerThread = await store.findThreadBySession(sessionID);
+      if (!workerThread) return undefined;
+      return {
+        content: `Tool "${toolName}" is restricted to the Project Coordinator and cannot be called by worker thread "${workerThread.title}" (${workerThread.id}).`,
+      };
+    };
+
     const toolReg = await ctx.tool.transform((editor) => {
       editor.add({
         name: "project_spawn_thread",
@@ -1850,6 +2049,8 @@ export async function setupProjectsPlugin(
           additionalProperties: false,
         },
         execute: async (rawInput, context) => {
+          const denied = await rejectIfWorkerSession("project_spawn_thread", context.sessionID);
+          if (denied) return denied;
           const title = readString(rawInput, "title");
           const prompt = readString(rawInput, "prompt");
           if (!title || !prompt) {
@@ -1906,7 +2107,9 @@ export async function setupProjectsPlugin(
           required: ["threadID", "message"],
           additionalProperties: false,
         },
-        execute: async (rawInput) => {
+        execute: async (rawInput, context) => {
+          const denied = await rejectIfWorkerSession("project_send_to_thread", context.sessionID);
+          if (denied) return denied;
           const threadID = readString(rawInput, "threadID");
           const message = readString(rawInput, "message");
           if (!threadID || !message) return { content: "threadID and message are required." };
@@ -2036,6 +2239,7 @@ export async function setupProjectsPlugin(
           }
 
           if (updated.status !== "working") {
+            await clearCollisionsWithThread(updated.projectID, [updated.id]);
             await drainProjectQueue(updated.projectID);
           }
 
@@ -2055,7 +2259,9 @@ export async function setupProjectsPlugin(
           required: ["threadID"],
           additionalProperties: false,
         },
-        execute: async (rawInput) => {
+        execute: async (rawInput, context) => {
+          const denied = await rejectIfWorkerSession("project_resolve_thread", context.sessionID);
+          if (denied) return denied;
           const threadID = readString(rawInput, "threadID");
           if (!threadID) return { content: "threadID is required." };
           const thread = await store.getThread(threadID);
@@ -2078,6 +2284,7 @@ export async function setupProjectsPlugin(
             updatedAt: Date.now(),
           }));
           if (!updated) return { content: `Thread ${threadID} not found.` };
+          await clearCollisionsWithThread(updated.projectID, [updated.id]);
           await syncCoordinatorContext(updated.projectID);
           await emitChange(updated.projectID, "thread_resolved", updated.id);
           await drainProjectQueue(updated.projectID);
@@ -2126,6 +2333,8 @@ export async function setupProjectsPlugin(
           additionalProperties: false,
         },
         execute: async (rawInput, context) => {
+          const denied = await rejectIfWorkerSession("project_cleanup_threads", context.sessionID);
+          if (denied) return denied;
           const project = await store.findProjectBySession(context.sessionID);
           if (!project) return { content: "Current session does not belong to a project." };
           const rawMode = readString(rawInput, "mode");
@@ -2193,6 +2402,10 @@ export async function setupProjectsPlugin(
           }
           const project = await store.findProjectBySession(context.sessionID);
           if (!project) return { content: "Current session does not belong to a project." };
+          const safePath = await resolveSafeArtifactPath(project.directory, artifactPath);
+          if ("error" in safePath) {
+            return { content: `Invalid artifact path: ${safePath.error}` };
+          }
           const now = Date.now();
           const artifact: ArtifactRecord = {
             id: makeId("art"),
@@ -2320,6 +2533,8 @@ export async function setupProjectsPlugin(
           additionalProperties: false,
         },
         execute: async (rawInput, context) => {
+          const denied = await rejectIfWorkerSession("project_message_project", context.sessionID);
+          if (denied) return denied;
           const targetRef = readString(rawInput, "targetProjectNameOrID")?.trim();
           const message = readString(rawInput, "message")?.trim();
           if (!targetRef || !message) {
@@ -2349,6 +2564,13 @@ export async function setupProjectsPlugin(
           if (targetProject.allowCrossProjectMessaging === false) {
             return {
               content: `Target project "${targetProject.name}" has cross-project messaging disabled.`,
+            };
+          }
+
+          const loopCheck = crossProjectLoopGuard.checkAndRecord(sourceProject.id, targetProject.id);
+          if (!loopCheck.allowed) {
+            return {
+              content: `Cross-project message blocked: ${loopCheck.reason}`,
             };
           }
 
@@ -2410,6 +2632,8 @@ export async function setupProjectsPlugin(
           additionalProperties: false,
         },
         execute: async (rawInput, context) => {
+          const denied = await rejectIfWorkerSession("project_schedule_task", context.sessionID);
+          if (denied) return denied;
           const name = readString(rawInput, "name")?.trim();
           const prompt = readString(rawInput, "prompt")?.trim();
           const schedule = readString(rawInput, "schedule")?.trim();
@@ -2452,7 +2676,9 @@ export async function setupProjectsPlugin(
           required: ["threadID", "durationMinutes"],
           additionalProperties: false,
         },
-        execute: async (rawInput) => {
+        execute: async (rawInput, context) => {
+          const denied = await rejectIfWorkerSession("project_snooze_thread", context.sessionID);
+          if (denied) return denied;
           const threadID = readString(rawInput, "threadID")?.trim();
           const durationMinutes = readNumber(rawInput, "durationMinutes");
           const note = readString(rawInput, "note");
@@ -2522,6 +2748,7 @@ export async function setupProjectsPlugin(
 
       if (!normalizedPath && !nextSubtitle) return;
 
+      const hadCollisionsBefore = (found.collisions?.length ?? 0) > 0;
       const updated = await store.mutateThread(found.id, (current) => {
         let nextTouched = current.touchedFiles;
         let touchedChanged = false;
@@ -2575,6 +2802,16 @@ export async function setupProjectsPlugin(
         collisionWarning ? "thread_file_collision" : "thread_activity",
         updated.id,
       );
+      if (collisionWarning && !hadCollisionsBefore) {
+        const project = await store.getProject(updated.projectID);
+        if (project) {
+          await notifyCoordinator(
+            project,
+            updated,
+            `⚠ Colisión en ${shortPath(collisionWarning.filePath)} con "${collisionWarning.otherThreadTitle}" (${collisionWarning.otherThreadID})`,
+          );
+        }
+      }
     });
     disposables.push(() => toolBeforeReg.dispose());
 
@@ -2675,6 +2912,10 @@ export async function setupProjectsPlugin(
         const rawModelTiers = prop(rawInput, "modelTiers");
         const allowCrossProjectMessaging = readBool(rawInput, "allowCrossProjectMessaging");
         const maxConcurrentRaw = readNumber(rawInput, "maxConcurrentThreads");
+        const verifyCommandInput = readString(rawInput, "verifyCommand");
+        const verifyTimeoutRaw = readNumber(rawInput, "verifyTimeoutMs");
+        const autoFixCi = readBool(rawInput, "autoFixCi");
+        const autoEscalateTier = readBool(rawInput, "autoEscalateTier");
 
         const updated = await store.mutateProject(projectID, (project) => {
           const nextCoordinatorModel =
@@ -2703,6 +2944,21 @@ export async function setupProjectsPlugin(
               : Number.isFinite(maxConcurrentRaw) && maxConcurrentRaw > 0
                 ? Math.floor(maxConcurrentRaw)
                 : undefined;
+          const nextVerifyCommand =
+            verifyCommandInput === undefined
+              ? project.verifyCommand
+              : verifyCommandInput.trim() === ""
+                ? undefined
+                : verifyCommandInput.trim();
+          const nextVerifyTimeoutMs =
+            verifyTimeoutRaw === undefined
+              ? project.verifyTimeoutMs
+              : Number.isFinite(verifyTimeoutRaw) && verifyTimeoutRaw > 0
+                ? Math.floor(verifyTimeoutRaw)
+                : undefined;
+          const nextAutoFixCi = autoFixCi !== undefined ? autoFixCi : project.autoFixCi;
+          const nextAutoEscalateTier =
+            autoEscalateTier !== undefined ? autoEscalateTier : project.autoEscalateTier;
           return {
             ...project,
             name: name !== undefined ? name.trim() || project.name : project.name,
@@ -2715,6 +2971,10 @@ export async function setupProjectsPlugin(
             threadModel: nextThreadModel,
             modelTiers: nextModelTiers,
             allowCrossProjectMessaging: nextAllowCrossProjectMessaging,
+            verifyCommand: nextVerifyCommand,
+            verifyTimeoutMs: nextVerifyTimeoutMs,
+            autoFixCi: nextAutoFixCi,
+            autoEscalateTier: nextAutoEscalateTier,
             updatedAt: Date.now(),
           };
         });
@@ -2738,7 +2998,7 @@ export async function setupProjectsPlugin(
 
         await syncCoordinatorContext(updated.id);
         await emitChange(updated.id, "project_updated");
-        if (maxConcurrentRaw !== undefined) {
+        if (maxConcurrentRaw !== undefined || paused === false) {
           await drainProjectQueue(updated.id);
         }
         const snapshot = await store.getSnapshot(updated.id);
@@ -2808,6 +3068,7 @@ export async function setupProjectsPlugin(
           updatedAt: Date.now(),
         }));
         if (updated) {
+          await clearCollisionsWithThread(updated.projectID, [updated.id]);
           await syncCoordinatorContext(updated.projectID);
           await emitChange(updated.projectID, "thread_stopped", updated.id);
           await drainProjectQueue(updated.projectID);
@@ -2834,6 +3095,9 @@ export async function setupProjectsPlugin(
         }
         if (updated.status === "working") {
           stepStartedAtByThread.set(updated.id, updated.updatedAt);
+        }
+        if (updated.status !== "working") {
+          await clearCollisionsWithThread(updated.projectID, [updated.id]);
         }
         await syncCoordinatorContext(updated.projectID);
         await emitChange(updated.projectID, "thread_status_changed", updated.id);
@@ -3509,14 +3773,19 @@ export async function setupProjectsPlugin(
         if (!artifact) {
           return context.error("not_found", "Artifact not found", { projectID, artifactID });
         }
-        const rawPath = artifact.path.trim();
-        const isAbs =
-          path.isAbsolute(rawPath) || /^[a-zA-Z]:[\\/]/.test(rawPath) || rawPath.startsWith("/");
-        const resolvedPath = isAbs ? rawPath : path.resolve(project.directory, rawPath);
+        const safePath = await resolveSafeArtifactPath(project.directory, artifact.path);
+        if ("error" in safePath) {
+          return {
+            artifact: { ...artifact },
+            content: "",
+            truncated: false,
+            missing: true,
+          };
+        }
 
         let handle: fs.FileHandle | undefined;
         try {
-          handle = await fs.open(resolvedPath, "r");
+          handle = await fs.open(safePath.resolvedPath, "r");
           const stat = await handle.stat();
           const totalBytes = stat.size;
           const bytesToRead = Math.min(totalBytes, MAX_ARTIFACT_BYTES);
@@ -3550,11 +3819,150 @@ export async function setupProjectsPlugin(
         const suggestedFilename = `HANDOFF-${slugify(snapshot.project.name)}.md`;
         return { markdown, suggestedFilename };
       },
+      resolveCollision: async (rawInput, context) => {
+        const threadID = readString(rawInput, "threadID")?.trim() ?? "";
+        const action = readString(rawInput, "action")?.trim();
+        const otherThreadID = readString(rawInput, "otherThreadID")?.trim() || undefined;
+        const thread = await store.getThread(threadID);
+        if (!thread) {
+          return context.error("not_found", "Thread not found", { threadID });
+        }
+        if (action !== "wait" && action !== "isolate" && action !== "dismiss") {
+          return context.error("invalid_input", "action must be wait, isolate, or dismiss", {
+            reason: "invalid_action",
+          });
+        }
+
+        if (action === "dismiss") {
+          const updated = await store.mutateThread(thread.id, (current) => {
+            const existing = current.collisions ?? [];
+            const remaining = otherThreadID
+              ? existing.filter((item) => item.otherThreadID !== otherThreadID)
+              : [];
+            return {
+              ...current,
+              collisions: remaining.length > 0 ? remaining : undefined,
+              updatedAt: Date.now(),
+            };
+          });
+          if (!updated) {
+            return context.error("not_found", "Thread not found", { threadID });
+          }
+          await syncCoordinatorContext(updated.projectID);
+          await emitChange(updated.projectID, "collision_resolved", updated.id);
+          return { thread: { ...updated } };
+        }
+
+        if (action === "wait") {
+          const depID = otherThreadID ?? thread.collisions?.[0]?.otherThreadID;
+          if (!depID) {
+            return context.error(
+              "invalid_input",
+              "otherThreadID is required for wait action when thread has no active collision",
+              { reason: "missing_other_thread" },
+            );
+          }
+          if (depID === thread.id) {
+            return context.error("invalid_input", "Thread cannot wait on itself", {
+              reason: "self_dependency",
+            });
+          }
+
+          if (thread.sessionID) {
+            try {
+              await ctx.session.interrupt({ sessionID: thread.sessionID, resume: false });
+            } catch {
+              // Session may not be active or may be missing.
+            }
+          }
+
+          const updated = await store.mutateThread(thread.id, (current) => {
+            const nextDeps = new Set<string>(current.dependsOn ?? []);
+            nextDeps.add(depID);
+            const remainingCollisions = (current.collisions ?? []).filter(
+              (item) => item.otherThreadID !== depID,
+            );
+            return {
+              ...current,
+              status: "queued",
+              subtitle: "Esperando fin de hilo en colisión",
+              waitingReason: undefined,
+              rateLimitedUntil: undefined,
+              dependsOn: [...nextDeps],
+              collisions: remainingCollisions.length > 0 ? remainingCollisions : undefined,
+              updatedAt: Date.now(),
+            };
+          });
+          if (!updated) {
+            return context.error("not_found", "Thread not found", { threadID });
+          }
+          await syncCoordinatorContext(updated.projectID);
+          await emitChange(updated.projectID, "collision_resolved", updated.id);
+          await drainProjectQueue(updated.projectID);
+          const latest = (await store.getThread(updated.id)) ?? updated;
+          return { thread: { ...latest } };
+        }
+
+        const project = await store.getProject(thread.projectID);
+        const repoDir = project?.directory ?? thread.directory;
+        const worktreeName = `${slugify(thread.title)}-${crypto.randomBytes(2).toString("hex")}`;
+        const worktreeBranch = thread.branch?.trim() || `thread/${worktreeName}`;
+        let worktreeDirectory: string;
+        try {
+          worktreeDirectory = await createGitWorktree(repoDir, worktreeName, worktreeBranch);
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
+          return context.error("invalid_input", `Failed to create git worktree: ${reason}`, {
+            reason: "worktree_create_failed",
+          });
+        }
+
+        const updated = await store.mutateThread(thread.id, (current) => ({
+          ...current,
+          worktreeDirectory,
+          branch: worktreeBranch,
+          isolate: true,
+          collisions: undefined,
+          subtitle: "Aislado en worktree",
+          updatedAt: Date.now(),
+        }));
+        if (!updated) {
+          return context.error("not_found", "Thread not found", { threadID });
+        }
+
+        if (updated.sessionID) {
+          if (ctx.session.move) {
+            try {
+              await ctx.session.move({
+                sessionID: updated.sessionID,
+                directory: worktreeDirectory,
+              });
+            } catch {
+              // Ignore if session move fails; worktreeDirectory is still persisted and thread notified.
+            }
+          }
+          if (project) {
+            await syncWorkerContext(project, updated);
+          }
+          try {
+            await ctx.session.synthetic({
+              sessionID: updated.sessionID,
+              description: "Worktree aislado",
+              text: `Este hilo se ha aislado en un nuevo git worktree para resolver una colisión de archivos:\n- Directorio: ${worktreeDirectory}\n- Rama: ${worktreeBranch}\nContinúa tus ediciones dentro de ese directorio.`,
+              delivery: "queue",
+              resume: false,
+            });
+          } catch {
+            // Ignore if session cannot receive synthetic notice.
+          }
+        }
+
+        await syncCoordinatorContext(updated.projectID);
+        await emitChange(updated.projectID, "collision_resolved", updated.id);
+        return { thread: { ...updated } };
+      },
     });
     disposables.push(() => rpcReg.dispose());
-
-    const controller = new AbortController();
-    disposables.push(() => controller.abort());
 
     const handleEvent = async (event: { readonly type: string }): Promise<void> => {
       const sessionID = extractSessionID(event);
@@ -3619,6 +4027,55 @@ export async function setupProjectsPlugin(
           await emitChange(updated.projectID, "thread_resumed", updated.id);
         }
       } else if (event.type === "session.execution.failed") {
+        const project = await store.getProject(found.projectID);
+        const currentEscalations = found.escalationCount ?? 0;
+        const nextTier = nextEscalationTier(found.tier);
+        const nextModelSelection = project ? resolveTierModelSelection(project, nextTier) : undefined;
+        const nextModelRef = modelSelectionToRef(nextModelSelection);
+
+        if (
+          project &&
+          project.autoEscalateTier !== false &&
+          currentEscalations < 2 &&
+          nextTier !== undefined &&
+          nextModelRef !== undefined
+        ) {
+          const canonicalModel = formatModelRef(nextModelRef);
+          let escalatedOk = false;
+          try {
+            await ctx.session.switchModel({
+              sessionID: found.sessionID,
+              model: nextModelRef,
+            });
+            const now = Date.now();
+            const escalated = await store.mutateThread(found.id, (current) => ({
+              ...current,
+              status: "working",
+              tier: nextTier,
+              model: canonicalModel ?? current.model,
+              escalationCount: (current.escalationCount ?? 0) + 1,
+              subtitle: `Escalado a tier ${nextTier}`,
+              waitingReason: undefined,
+              rateLimitedUntil: undefined,
+              updatedAt: now,
+            }));
+            if (escalated) {
+              markTurnStarted(escalated.id, now);
+              await syncWorkerContext(project, escalated);
+              await syncCoordinatorContext(project.id);
+              await emitChange(project.id, "thread_escalated", escalated.id);
+              await ctx.session.prompt({
+                sessionID: escalated.sessionID,
+                text: `La ejecución anterior falló y el hilo ha sido escalado automáticamente al tier "${nextTier}" (${canonicalModel ?? nextTier}). Reintenta completar el objetivo:\n\n${escalated.goal}`,
+              });
+              escalatedOk = true;
+            }
+          } catch {
+            escalatedOk = false;
+          }
+          if (escalatedOk) return;
+        }
+
         const updated = await store.mutateThread(found.id, (current) => ({
           ...current,
           status: "waiting_on_you",
@@ -3628,9 +4085,9 @@ export async function setupProjectsPlugin(
           updatedAt: Date.now(),
         }));
         if (!updated) return;
+        await clearCollisionsWithThread(updated.projectID, [updated.id]);
         await syncCoordinatorContext(updated.projectID);
         await emitChange(updated.projectID, "thread_failed", updated.id);
-        const project = await store.getProject(updated.projectID);
         if (project) {
           await notifyCoordinator(project, updated, "El hilo ha fallado durante su ejecución.");
         }
@@ -3647,11 +4104,16 @@ export async function setupProjectsPlugin(
           };
         });
         if (updated) {
+          await clearCollisionsWithThread(updated.projectID, [updated.id]);
           await syncCoordinatorContext(updated.projectID);
           await emitChange(updated.projectID, "thread_interrupted", updated.id);
           await drainProjectQueue(updated.projectID);
         }
       } else if (event.type === "session.execution.succeeded" || event.type === "session.idle") {
+        if (verifyInFlight.has(found.id)) return;
+        const freshBeforeVerify = await store.getThread(found.id);
+        if (!freshBeforeVerify || freshBeforeVerify.status !== "working") return;
+
         let latestUsage: TokenCostSummary | undefined;
         try {
           const messages = await ctx.session.context({ sessionID: found.sessionID });
@@ -3659,6 +4121,91 @@ export async function setupProjectsPlugin(
         } catch {
           // Ignore if session context is unavailable.
         }
+
+        const project = await store.getProject(freshBeforeVerify.projectID);
+        const verifyCommand = project?.verifyCommand?.trim();
+        const hasTouchedFiles = (freshBeforeVerify.touchedFiles?.length ?? 0) > 0;
+        let verificationPassed = false;
+
+        if (project && verifyCommand && hasTouchedFiles) {
+          verifyInFlight.add(freshBeforeVerify.id);
+          try {
+            const timeoutMs =
+              project.verifyTimeoutMs !== undefined &&
+              Number.isFinite(project.verifyTimeoutMs) &&
+              project.verifyTimeoutMs > 0
+                ? project.verifyTimeoutMs
+                : DEFAULT_VERIFY_TIMEOUT_MS;
+            const effectiveCwd =
+              freshBeforeVerify.worktreeDirectory ?? freshBeforeVerify.directory;
+            const result = await runVerifyCommand(verifyCommand, effectiveCwd, timeoutMs);
+            if (!result.ok) {
+              const attempts = freshBeforeVerify.verifyAttempts ?? 0;
+              if (attempts < 2) {
+                const now = Date.now();
+                const retried = await store.mutateThread(freshBeforeVerify.id, (current) => {
+                  if (current.status !== "working") return undefined;
+                  return {
+                    ...current,
+                    status: "working",
+                    verifyAttempts: attempts + 1,
+                    subtitle: `Verificación fallida (${attempts + 1}/2)`,
+                    rateLimitedUntil: undefined,
+                    ...(latestUsage ? { usage: latestUsage } : {}),
+                    updatedAt: now,
+                  };
+                });
+                if (!retried) return;
+                markTurnStarted(retried.id, now);
+                await emitChange(project.id, "thread_verify_failed", retried.id);
+                const retryText = `El comando de verificación \`${verifyCommand}\` falló (intento ${attempts + 1}/2). Corrige los errores antes de finalizar:\n\n\`\`\`\n${result.output}\n\`\`\``;
+                try {
+                  await ctx.session.prompt({
+                    sessionID: retried.sessionID,
+                    text: retryText,
+                  });
+                  return;
+                } catch {
+                  try {
+                    const recovered = await recreateWorkerSession(retried, project);
+                    await ctx.session.prompt({
+                      sessionID: recovered.sessionID,
+                      text: retryText,
+                    });
+                    return;
+                  } catch {
+                    // Fall through to mark waiting_on_you if prompt recovery fails.
+                  }
+                }
+              }
+
+              const reason = `verifyCommand "${verifyCommand}" falló tras ${attempts} reintentos`;
+              const exhausted = await store.mutateThread(freshBeforeVerify.id, (current) => {
+                if (current.status !== "working") return undefined;
+                return {
+                  ...current,
+                  status: "waiting_on_you",
+                  waitingReason: reason,
+                  subtitle: "Verificación fallida",
+                  rateLimitedUntil: undefined,
+                  ...(latestUsage ? { usage: latestUsage } : {}),
+                  updatedAt: Date.now(),
+                };
+              });
+              if (!exhausted) return;
+              await clearCollisionsWithThread(exhausted.projectID, [exhausted.id]);
+              await syncCoordinatorContext(exhausted.projectID);
+              await emitChange(exhausted.projectID, "thread_verify_exhausted", exhausted.id);
+              await notifyCoordinator(project, exhausted, reason, result.output);
+              await drainProjectQueue(exhausted.projectID);
+              return;
+            }
+            verificationPassed = true;
+          } finally {
+            verifyInFlight.delete(freshBeforeVerify.id);
+          }
+        }
+
         const updated = await store.mutateThread(found.id, (current) => {
           if (current.status !== "working") return undefined;
           const nextStatus: ThreadStatus = current.prUrl ? "ready_for_review" : "idle";
@@ -3667,14 +4214,15 @@ export async function setupProjectsPlugin(
             status: nextStatus,
             subtitle: nextStatus === "ready_for_review" ? "PR lista para revisar" : "Turno terminado",
             rateLimitedUntil: undefined,
+            ...(verificationPassed ? { verifyAttempts: undefined } : {}),
             ...(latestUsage ? { usage: latestUsage } : {}),
             updatedAt: Date.now(),
           };
         });
         if (!updated) return;
+        await clearCollisionsWithThread(updated.projectID, [updated.id]);
         await syncCoordinatorContext(updated.projectID);
         await emitChange(updated.projectID, "thread_idle", updated.id);
-        const project = await store.getProject(updated.projectID);
         if (project) {
           await notifyCoordinator(project, updated, updated.subtitle, updated.lastReportedSummary, {
             deduplicate: true,
@@ -3743,9 +4291,9 @@ export async function setupProjectsPlugin(
       }
     };
 
-    void autoResolveStaleIdleThreads();
+    trackBackground(autoResolveStaleIdleThreads());
     const autoResolveTimer = setInterval(() => {
-      void autoResolveStaleIdleThreads();
+      trackBackground(autoResolveStaleIdleThreads());
     }, AUTO_RESOLVE_INTERVAL_MS);
     autoResolveTimer.unref?.();
     disposables.push(() => clearInterval(autoResolveTimer));
@@ -3773,7 +4321,7 @@ export async function setupProjectsPlugin(
     };
 
     const prWatcherTimer = setInterval(() => {
-      void pollOpenProjectPrs();
+      trackBackground(pollOpenProjectPrs());
     }, PR_WATCHER_INTERVAL_MS);
     prWatcherTimer.unref?.();
     disposables.push(() => clearInterval(prWatcherTimer));
@@ -3823,9 +4371,9 @@ export async function setupProjectsPlugin(
       }
     };
 
-    void wakeExpiredSnoozedThreads();
+    trackBackground(wakeExpiredSnoozedThreads());
     const snoozeTimer = setInterval(() => {
-      void wakeExpiredSnoozedThreads();
+      trackBackground(wakeExpiredSnoozedThreads());
     }, SNOOZE_CHECK_INTERVAL_MS);
     snoozeTimer.unref?.();
     disposables.push(() => clearInterval(snoozeTimer));
@@ -3833,6 +4381,9 @@ export async function setupProjectsPlugin(
     return async () => {
       for (const dispose of disposables.reverse()) {
         await dispose();
+      }
+      if (backgroundTasks.size > 0) {
+        await Promise.allSettled([...backgroundTasks]);
       }
     };
 }

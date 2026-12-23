@@ -7,13 +7,23 @@ on:
 
 jobs:
   check:
-    runs-on: ubuntu-latest
+    name: ${{ matrix.os }} · Node ${{ matrix.node }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: [22, 24]
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm run check
+        env:
+          # Node 22.6–22.17 need the flag explicitly; 22.18+ and 24+ accept it as a no-op.
+          NODE_OPTIONS: ${{ matrix.node == 22 && '--experimental-strip-types' || '' }}
+      - run: pnpm pack --dry-run

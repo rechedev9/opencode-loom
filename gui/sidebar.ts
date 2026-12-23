@@ -1,5 +1,5 @@
 import ui from "@opencode/ui";
-import { LABEL_MUTED, TEXT_FAINT } from "./helpers";
+import { LABEL_MUTED, renderEmptyState } from "./helpers";
 import type { ProjectsApp } from "./types";
 
 export interface SidebarCallbacks {
@@ -84,7 +84,16 @@ export function registerSidebarSlot(
               ]),
             ]),
             ...(projects.length === 0
-              ? [ui.box({ px: 6, py: 4 }, [ui.text("Sin proyectos", TEXT_FAINT)])]
+              ? [
+                  renderEmptyState({
+                    icon: "folder",
+                    title: "Sin proyectos",
+                    body: "Crea un proyecto para coordinar hilos en paralelo.",
+                    actionLabel: "Crear proyecto",
+                    actionIcon: "plus",
+                    onAction: view.Handler(() => app.openNewProjectDialog()),
+                  }),
+                ]
               : projects.map((project) => {
                   const isActive = project.id === activeProjectId;
                   const menuAnchorKey = `sidebar-project-menu-${project.id}`;

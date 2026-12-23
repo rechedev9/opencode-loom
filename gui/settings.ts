@@ -11,6 +11,11 @@ import type { ProjectsApp } from "./types";
 
 export interface ProjectSettingsOptions {
   maxConcurrentEditor?: Editor;
+  verifyCommandEditor?: Editor;
+  getAutoFixCi?: () => boolean;
+  setAutoFixCi?: (value: boolean) => void;
+  getAutoEscalateTier?: () => boolean;
+  setAutoEscalateTier?: (value: boolean) => void;
 }
 
 export function registerProjectSettingsDialog(
@@ -20,6 +25,11 @@ export function registerProjectSettingsDialog(
 ): void {
   const { Dialog } = app.services;
   const maxConcurrentEditor = options?.maxConcurrentEditor;
+  const verifyCommandEditor = options?.verifyCommandEditor;
+  const getAutoFixCi = options?.getAutoFixCi;
+  const setAutoFixCi = options?.setAutoFixCi;
+  const getAutoEscalateTier = options?.getAutoEscalateTier;
+  const setAutoEscalateTier = options?.setAutoEscalateTier;
   const {
     settingsNameEditor,
     settingsGoalEditor,
@@ -46,10 +56,13 @@ export function registerProjectSettingsDialog(
         ? `${usageState.loading}:${usageState.loaded}:${usageState.error ?? ""}:${usageState.usage?.totalTokens ?? 0}:${usageState.usage?.totalCost ?? 0}:${usageState.usage?.threads.length ?? 0}`
         : "none";
       const maxConcurrentVer = maxConcurrentEditor ? maxConcurrentEditor.Version() : 0;
+      const verifyCommandVer = verifyCommandEditor ? verifyCommandEditor.Version() : 0;
+      const autoFixCi = getAutoFixCi ? getAutoFixCi() : false;
+      const autoEscalateTier = getAutoEscalateTier ? getAutoEscalateTier() : false;
 
       return view.Memo(
         "project-settings-dialog",
-        `${app.changed.Version()}:${settingsProjectId ?? ""}:${app.isSavingSettings()}:${app.isAddingMemory()}:${app.getMemoryBusyKey() ?? ""}:${app.getSettingsPinned()}:${app.getSettingsPaused()}:${app.getSettingsCrossProject()}:${usageKey}:${settingsNameEditor.Version()}:${settingsGoalEditor.Version()}:${settingsInstructionsEditor.Version()}:${settingsCoordinatorModelEditor.Version()}:${settingsThreadModelEditor.Version()}:${settingsTierFastEditor.Version()}:${settingsTierStandardEditor.Version()}:${settingsTierHeavyEditor.Version()}:${maxConcurrentVer}:${memoryKeyEditor.Version()}:${memoryContentEditor.Version()}`,
+        `${app.changed.Version()}:${settingsProjectId ?? ""}:${app.isSavingSettings()}:${app.isAddingMemory()}:${app.getMemoryBusyKey() ?? ""}:${app.getSettingsPinned()}:${app.getSettingsPaused()}:${app.getSettingsCrossProject()}:${autoFixCi}:${autoEscalateTier}:${usageKey}:${settingsNameEditor.Version()}:${settingsGoalEditor.Version()}:${settingsInstructionsEditor.Version()}:${settingsCoordinatorModelEditor.Version()}:${settingsThreadModelEditor.Version()}:${settingsTierFastEditor.Version()}:${settingsTierStandardEditor.Version()}:${settingsTierHeavyEditor.Version()}:${maxConcurrentVer}:${verifyCommandVer}:${memoryKeyEditor.Version()}:${memoryContentEditor.Version()}`,
         () => {
           const snap = settingsProjectId
             ? app.snapshotsByProject.get(settingsProjectId)
@@ -236,7 +249,60 @@ export function registerProjectSettingsDialog(
                       }),
                     }),
                   ),
+                  ...(getAutoFixCi && setAutoFixCi
+                    ? [
+                        ui.settingsRow(
+                          {
+                            id: "project-auto-fix-ci",
+                            title: "Auto-fix CI fallido en PRs",
+                            description:
+                              "Reenvía automáticamente los errores de CI al hilo cuando falla la comprobación de un PR.",
+                          },
+                          ui.switch({
+                            checked: autoFixCi,
+                            onChange: view.Handler((ev) => {
+                              setAutoFixCi(Boolean(ev.checked));
+                            }),
+                          }),
+                        ),
+                      ]
+                    : []),
+                  ...(getAutoEscalateTier && setAutoEscalateTier
+                    ? [
+                        ui.settingsRow(
+                          {
+                            id: "project-auto-escalate-tier",
+                            title: "Auto-escalar tier si un hilo falla",
+                            description:
+                              "Escala automáticamente el modelo del hilo (fast → standard → heavy) ante fallos repetidos.",
+                          },
+                          ui.switch({
+                            checked: autoEscalateTier,
+                            onChange: view.Handler((ev) => {
+                              setAutoEscalateTier(Boolean(ev.checked));
+                            }),
+                          }),
+                        ),
+                      ]
+                    : []),
                 ]),
+                ...(verifyCommandEditor
+                  ? [
+                      ui.col({ w: "full", gap: 4 }, [
+                        ui.text("Comando de verificación (verifyCommand)", LABEL_FIELD),
+                        ui.field({
+                          key: "settings-verify-command",
+                          editor: verifyCommandEditor,
+                          placeholder: "Ej. pnpm run check",
+                          mono: true,
+                        }),
+                        ui.text(
+                          "Comando que los hilos ejecutarán para validar cambios antes de marcar la tarea como lista.",
+                          TEXT_FAINT,
+                        ),
+                      ]),
+                    ]
+                  : []),
                 ...(maxConcurrentEditor
                   ? [
                       ui.col({ w: "full", gap: 4 }, [
@@ -517,14 +583,12 @@ export function registerProjectSettingsDialog(
                         key: "settings-mem-key",
                         editor: memoryKeyEditor,
                         placeholder: "Clave (ej. worktree-policy)",
-                        size: "small",
                         mono: true,
                       }),
                       ui.field({
                         key: "settings-mem-content",
                         editor: memoryContentEditor,
                         placeholder: "Regla, decisión o contexto compartido...",
-                        size: "small",
                         multiline: true,
                         maxH: 88,
                       }),

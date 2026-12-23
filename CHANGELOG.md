@@ -2,6 +2,28 @@
 
 All notable changes to `opencode-loom` are documented in this file.
 
+## [0.7.0] - 2026-12-23
+
+### Added
+- **`verifyCommand` gate:** projects can configure an optional `verifyCommand`; threads/Coordinators run it as a verification gate before reporting `ready_for_review`, so "done" means the project's own checks passed.
+- **CI auto-fix:** when the PR Watcher sees failing checks on a linked PR, it nudges the owning thread with the failing check context so the worker can push a fix automatically (bounded by anti-loop guards).
+- **Automatic fan-in on `dependsOn`:** when a dependent thread starts after its prerequisites finish, it automatically receives their outcomes/summaries in its initial context instead of the Coordinator having to relay them by hand.
+- **Automatic tier escalation:** a thread that fails or needs follow-up retries can escalate `fast → standard → heavy` so a stronger model picks up where the cheaper one got stuck.
+- **Guided collision resolution:** shared-directory collisions now come with suggested resolutions (wait / serialize with `dependsOn`, isolate into a worktree, or reassign files) instead of only a warning.
+- **Compact mode & new shortcuts:** a denser thread panel mode plus `Mod+Alt+W` (toggle the Hilos panel), `Mod+Alt+F` (fork the current thread), `Mod+Alt+C` (toggle compact mode), and `Mod+Alt+D` (open the Cambios/diff view).
+- **Windows + Ubuntu / Node 22 + 24 CI matrix:** `.github/workflows/ci.yml` now runs `pnpm run check` across `ubuntu-latest` and `windows-latest` on Node 22 and Node 24 with `fail-fast: false`, plus `pnpm pack --dry-run` to validate the published package contents. Node 22 gets `NODE_OPTIONS=--experimental-strip-types` when needed, and `package.json` `test` passes the flag explicitly so it works on both Node 22 and Node 24+.
+
+### Security
+- **Artifact path containment:** `project_save_artifact` / `readArtifactContent` resolve and confine deliverable paths inside the project directory, rejecting `..` traversal, absolute-path escapes, and symlink escapes.
+- **Tool role enforcement:** Coordinator-only and worker-only tools now verify the calling session's role, so a worker cannot invoke Coordinator controls (and vice versa).
+- **Anti-loop guards:** automatic wake-ups, CI auto-fix nudges, and retry/escalation cycles are bounded and deduplicated per turn to prevent runaway agent loops.
+- **Secret redaction in `HANDOFF.md`:** `exportProjectHandoff` redacts tokens, API keys, and credential-like values before writing the handoff, keeping exports safe to share.
+
+### Changed
+- **O(1) `ProjectStore` cache:** state reads are served from an in-memory cache invalidated on every mutation (`#mutate`), avoiding repeated full-state reads/scans on hot paths.
+- **Granular Rune signals:** the Desktop GUI updates only the signals/views affected by an event or RPC response instead of invalidating the whole project snapshot on every change.
+- **Docs v0.7:** README (including a short "Migrating from Claude Projects" section), CHANGELOG, and `docs/architecture.md` updated for the security hardening, performance work, orchestration upgrades, and new shortcuts.
+
 ## [0.6.0] - 2026-12-23
 
 ### Added

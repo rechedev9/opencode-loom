@@ -66,6 +66,8 @@ export interface ThreadPrInfo {
   reviewDecision?: string;
   mergeQueue?: boolean;
   title?: string;
+  headSha?: string;
+  failingChecks?: string[];
   checkedAt: number;
 }
 
@@ -85,11 +87,21 @@ export interface ThreadTimelineState {
   streamingStartedAt?: number;
 }
 
+export type ListDensity = "comfortable" | "compact";
+
 export interface ThreadViewCallbacks {
   onRefreshPrStatus?: (projectId: string, threadId: string, sessionId: string) => void;
   onSnoozeThread?: (thread: ThreadRecord, sessionId: string) => void;
   onUnsnoozeThread?: (thread: ThreadRecord, sessionId: string) => void;
   onPreviewArtifact?: (artifact: ArtifactRecord, projectID: string, sessionId: string) => void;
+  getListDensity?: () => ListDensity;
+  setListDensity?: (density: ListDensity) => void;
+  onResolveCollision?: (
+    threadID: string,
+    action: "wait" | "isolate" | "dismiss",
+    otherThreadID?: string,
+  ) => void;
+  onClearFilter?: () => void;
 }
 
 export interface ProjectSummary {
@@ -173,6 +185,10 @@ export interface ProjectRecord {
   modelTiers?: ModelTiersConfig;
   allowCrossProjectMessaging?: boolean;
   maxConcurrentThreads?: number;
+  verifyCommand?: string;
+  verifyTimeoutMs?: number;
+  autoFixCi?: boolean;
+  autoEscalateTier?: boolean;
   contextItems: ContextItem[];
   memory: MemoryEntry[];
   artifacts: ArtifactRecord[];
@@ -463,4 +479,12 @@ export interface ProjectsApp {
   handleWriteMemory(projectID: string): void;
   handleDeleteMemory(projectID: string, key: string): void;
   onRefreshPrStatus?: (projectId: string, threadId: string, sessionId: string) => void;
+  getListDensity?: () => ListDensity;
+  setListDensity?: (density: ListDensity) => void;
+  onResolveCollision?: (
+    threadID: string,
+    action: "wait" | "isolate" | "dismiss",
+    otherThreadID?: string,
+  ) => void;
+  onClearFilter?: () => void;
 }

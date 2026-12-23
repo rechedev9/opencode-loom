@@ -17,10 +17,12 @@ import {
   getPrStatusTone,
   isModelTier,
   mergePermissions,
+  renderEmptyState,
   statusIcon,
 } from "./helpers";
 import type {
   FileCollisionWarning,
+  ListDensity,
   ModelTier,
   PendingPermission,
   ProjectSnapshot,
@@ -35,6 +37,8 @@ export interface ThreadViewActions extends ThreadViewCallbacks {
   onSnoozeForMinutes?: (threadId: string, minutes: number) => void;
   onUnsnoozeById?: (threadId: string) => void;
 }
+
+const expandedGroups = new Set<string>();
 
 function formatSnoozedUntilLabel(snoozedUntil?: number): string {
   if (!snoozedUntil || !Number.isFinite(snoozedUntil)) return "Pospuesto";
@@ -58,15 +62,28 @@ function formatQueuedLabel(thread: ThreadRecord, allThreads: ThreadRecord[]): st
   return `En cola · esperando a: ${names.join(", ")}`;
 }
 
-function renderCollisionsBanner(collisions: FileCollisionWarning[], threadId: string): UiNode {
+function renderCollisionsBanner(
+  view: View,
+  app: ProjectsApp,
+  snap: ProjectSnapshot,
+  thread: ThreadRecord,
+  callbacks?: ThreadViewActions,
+): UiNode {
+  const collisions: FileCollisionWarning[] = thread.collisions ?? [];
+  const primary = collisions[0];
+  const rivalThread = primary
+    ? snap.threads.find((item) => item.id === primary.otherThreadID)
+    : undefined;
+  const resolveCollision = callbacks?.onResolveCollision ?? app.onResolveCollision;
+
   return ui.frame(
     {
-      key: `collisions-${threadId}`,
+      key: `collisions-${thread.id}`,
       direction: "col",
       w: "full",
       px: 10,
       py: 7,
-      gap: 4,
+      gap: 5,
       radius: 6,
       fill: "status-warning-bg",
       border: "border-weak",
@@ -89,7 +106,7 @@ function renderCollisionsBanner(collisions: FileCollisionWarning[], threadId: st
       ...collisions.map((col, idx) =>
         ui.row(
           {
-            key: `collision-${threadId}-${idx}-${col.otherThreadID}`,
+            key: `collision-${thread.id}-${idx}-${col.otherThreadID}`,
             w: "full",
             align: "center",
             justify: "between",
@@ -117,6 +134,59 @@ function renderCollisionsBanner(collisions: FileCollisionWarning[], threadId: st
           ],
         ),
       ),
+      ...(primary
+        ? [
+            ui.row({ w: "full", align: "center", gap: 4, pt: 2, wrap: true }, [
+              ui.button({
+                text: "Esperar al hermano",
+                icon: "clock",
+                size: "small",
+                variant: "outline",
+                onPress: view.Handler(() => {
+                  if (resolveCollision) {
+                    resolveCollision(thread.id, "wait", primary.otherThreadID);
+                  }
+                }),
+              }),
+              ui.button({
+                text: "Aislar en worktree",
+                icon: "branch",
+                size: "small",
+                variant: "outline",
+                onPress: view.Handler(() => {
+                  if (resolveCollision) {
+                    resolveCollision(thread.id, "isolate", primary.otherThreadID);
+                  }
+                }),
+              }),
+              ui.button({
+                text: "Abrir rival",
+                icon: "square-arrow-top-right",
+                size: "small",
+                variant: "ghost",
+                disabled: !rivalThread,
+                help: rivalThread
+                  ? `Abrir "${rivalThread.title}"`
+                  : "El hilo rival ya no está en este proyecto",
+                onPress: view.Handler(() => {
+                  if (rivalThread) {
+                    app.openThreadInPanel(rivalThread);
+                  }
+                }),
+              }),
+              ui.button({
+                text: "Ignorar",
+                size: "small",
+                variant: "ghost-muted",
+                onPress: view.Handler(() => {
+                  if (resolveCollision) {
+                    resolveCollision(thread.id, "dismiss", primary.otherThreadID);
+                  }
+                }),
+              }),
+            ]),
+          ]
+        : []),
     ],
   );
 }
@@ -263,6 +333,23 @@ export function renderChecklistCard(todos: TimelineTodo[]): UiNode {
   );
 }
 
+function renderChangesEmptyState(
+  view: View,
+  app: ProjectsApp,
+  opts: { icon: IconName; title: string; body: string },
+): UiNode {
+  return ui.col({ w: "full", grow: 1, shrink: true, minH: 0, center: true }, [
+    renderEmptyState({
+      icon: opts.icon,
+      title: opts.title,
+      body: opts.body,
+      actionLabel: "Volver al chat",
+      actionIcon: "speech-bubble",
+      onAction: view.Handler(() => app.setThreadSubTab("chat")),
+    }),
+  ]);
+}
+
 function renderThreadChangesView(
   view: View,
   app: ProjectsApp,
@@ -271,34 +358,20 @@ function renderThreadChangesView(
 ): UiNode {
   const { Diff } = app.services;
   if (!thread.sessionID || sessionMissing) {
-    return ui.col(
-      { w: "full", grow: 1, shrink: true, minH: 0, center: true, pad: 24, gap: 8 },
-      [
-        ui.icon("code-lines", { size: 20, color: "icon-weaker" }),
-        ui.text("Sin cambios de código en este hilo", {
-          size: 12,
-          weight: "medium",
-          color: "text-weak",
-          textAlign: "center",
-        }),
-      ],
-    );
+    return renderChangesEmptyState(view, app, {
+      icon: "code-lines",
+      title: "Sin cambios todavía",
+      body: "Cuando este hilo modifique archivos aparecerán aquí para revisarlos.",
+    });
   }
 
   const doc = app.getOrCreateThreadDiff(thread.sessionID);
   if (!doc) {
-    return ui.col(
-      { w: "full", grow: 1, shrink: true, minH: 0, center: true, pad: 24, gap: 8 },
-      [
-        ui.icon("code-lines", { size: 20, color: "icon-weaker" }),
-        ui.text("Sin cambios de código en este hilo", {
-          size: 12,
-          weight: "medium",
-          color: "text-weak",
-          textAlign: "center",
-        }),
-      ],
-    );
+    return renderChangesEmptyState(view, app, {
+      icon: "code-lines",
+      title: "Sin cambios todavía",
+      body: "Cuando este hilo modifique archivos aparecerán aquí para revisarlos.",
+    });
   }
 
   const status = doc.Status();
@@ -337,19 +410,20 @@ function renderThreadChangesView(
     );
   }
 
-  if (status === "no-vcs" || files.length === 0) {
-    return ui.col(
-      { w: "full", grow: 1, shrink: true, minH: 0, center: true, pad: 24, gap: 8 },
-      [
-        ui.icon("code-lines", { size: 20, color: "icon-weaker" }),
-        ui.text("Sin cambios de código en este hilo", {
-          size: 12,
-          weight: "medium",
-          color: "text-weak",
-          textAlign: "center",
-        }),
-      ],
-    );
+  if (status === "no-vcs") {
+    return renderChangesEmptyState(view, app, {
+      icon: "branch",
+      title: "Este directorio no usa Git",
+      body: "Los diffs de código aparecen cuando el hilo trabaja dentro de un repositorio Git.",
+    });
+  }
+
+  if (files.length === 0) {
+    return renderChangesEmptyState(view, app, {
+      icon: "code-lines",
+      title: "Sin cambios todavía",
+      body: "Cuando este hilo modifique archivos aparecerán aquí para revisarlos.",
+    });
   }
 
   return ui.col(
@@ -503,7 +577,7 @@ export function renderThreadDetail(
               ? [
                   ui.markdown({
                     source: msg.text,
-                    size: "small",
+                    size: 12,
                     selectable: true,
                   }),
                 ]
@@ -541,7 +615,7 @@ export function renderThreadDetail(
             ui.text("Último resumen", LABEL_MUTED),
             ui.markdown({
               source: thread.lastReportedSummary,
-              size: "small",
+              size: 12,
               selectable: true,
             }),
           ],
@@ -583,7 +657,7 @@ export function renderThreadDetail(
           key: `streaming-md-${thread.id}`,
           source: streamingText,
           streaming: true,
-          size: "small",
+          size: 12,
           selectable: true,
         }),
       ]),
@@ -875,7 +949,7 @@ export function renderThreadDetail(
                   ]
                 : []),
               ...(thread.collisions && thread.collisions.length > 0
-                ? [renderCollisionsBanner(thread.collisions, thread.id)]
+                ? [renderCollisionsBanner(view, app, snap, thread, callbacks)]
                 : []),
               ...(thread.rateLimitedUntil && thread.rateLimitedUntil > Date.now()
                 ? [
@@ -1113,7 +1187,6 @@ export function renderThreadDetail(
               key: `thread-reply-${thread.id}`,
               editor: replyEditor,
               placeholder: "Responder en el hilo...",
-              size: "small",
               multiline: true,
               maxH: 96,
               onSubmit: view.Handler(() => app.submitThreadReply(thread, sessionId)),
@@ -1150,23 +1223,31 @@ export function renderThreadDetail(
               ]),
         ]),
         ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
-          ...(thread.branch
-            ? [
-                ui.row({ align: "center", gap: 4, grow: 1, shrink: true, minW: 0 }, [
-                  ui.icon("branch", { size: 10, color: "icon-weaker" }),
-                  ui.text(thread.branch, {
-                    size: 10,
-                    color: "text-weaker",
-                    mono: true,
-                    noWrap: true,
-                    truncate: true,
-                    grow: 1,
-                    shrink: true,
-                    minW: 0,
-                  }),
-                ]),
-              ]
-            : [ui.text("Ctrl+Enter", { size: 10, color: "text-weaker", noWrap: true })]),
+          ui.row({ align: "center", gap: 6, grow: 1, shrink: true, minW: 0 }, [
+            ui.row({ align: "center", gap: 4, shrink: false }, [
+              ui.keybind({ keys: "Mod+Enter", help: "Enviar mensaje" }),
+              ...(!thread.branch
+                ? [ui.text("Enviar", { size: 10, color: "text-weaker", noWrap: true })]
+                : []),
+            ]),
+            ...(thread.branch
+              ? [
+                  ui.row({ align: "center", gap: 4, grow: 1, shrink: true, minW: 0 }, [
+                    ui.icon("branch", { size: 10, color: "icon-weaker", shrink: false }),
+                    ui.text(thread.branch, {
+                      size: 10,
+                      color: "text-weaker",
+                      mono: true,
+                      noWrap: true,
+                      truncate: true,
+                      grow: 1,
+                      shrink: true,
+                      minW: 0,
+                    }),
+                  ]),
+                ]
+              : []),
+          ]),
           ui.row(
             {
               key: modelAnchorKey,
@@ -1211,6 +1292,29 @@ export function renderThreadDetail(
   ]);
 }
 
+function renderCompactPrBadge(prLabel: string, prInfo?: ThreadPrInfo): UiNode {
+  let variant: "neutral" | "accent" | "subtle" | "warning" | "danger" | "success" = "subtle";
+  let icon: IconName | undefined;
+  if (prInfo && prInfo.state === "OPEN") {
+    if (prInfo.checkStatus === "passing") {
+      variant = "success";
+      icon = "circle-check";
+    } else if (prInfo.checkStatus === "failing") {
+      variant = "danger";
+      icon = "circle-exclamation";
+    } else if (prInfo.checkStatus === "pending") {
+      variant = "warning";
+      icon = "clock";
+    }
+  }
+  return ui.badge({
+    text: prLabel,
+    variant,
+    ...(icon ? { icon } : {}),
+    mono: true,
+  });
+}
+
 export function renderThreadsList(
   view: View,
   app: ProjectsApp,
@@ -1220,15 +1324,22 @@ export function renderThreadsList(
   callbacks?: ThreadViewActions,
 ): UiNode[] {
   const cleaningMode = app.getCleaningMode();
+  const density: ListDensity =
+    callbacks?.getListDensity?.() ?? app.getListDensity?.() ?? "comfortable";
+  const isCompact = density === "compact";
   const query = filterText.trim().toLowerCase();
   const filteredThreads = query
-    ? snap.threads.filter(
-        (t) =>
+    ? snap.threads.filter((t) => {
+        const prStr = t.prNumber !== undefined ? `#${t.prNumber}` : "";
+        return (
           t.title.toLowerCase().includes(query) ||
           t.subtitle.toLowerCase().includes(query) ||
+          (t.goal ?? "").toLowerCase().includes(query) ||
           (t.waitingReason ?? "").toLowerCase().includes(query) ||
-          (t.branch ?? "").toLowerCase().includes(query),
-      )
+          (t.branch ?? "").toLowerCase().includes(query) ||
+          prStr.includes(query)
+        );
+      })
     : snap.threads;
 
   const nodes: UiNode[] = [];
@@ -1294,6 +1405,11 @@ export function renderThreadsList(
     const isOpen = app.openGroups[group.status] ?? group.defaultOpen;
     const isIdleGroup = group.status === "idle";
     const isResolvedGroup = group.status === "resolved";
+    const groupExpandKey = `${snap.project.id}:${group.status}`;
+    const isGroupExpanded = expandedGroups.has(groupExpandKey);
+    const visibleItems =
+      items.length > 8 && !isGroupExpanded ? items.slice(0, 8) : items;
+    const hiddenInGroup = items.length - visibleItems.length;
 
     const groupAction = isIdleGroup
       ? ui.button({
@@ -1351,204 +1467,292 @@ export function renderThreadsList(
         ]),
 
         ...(isOpen
-          ? items.map((thread) => {
-              const cachedPerms =
-                app.timelinesByThread.get(thread.id)?.pendingPermissions ?? [];
-              const threadPerms = mergePermissions(
-                extractPendingPermissions(thread),
-                cachedPerms,
-              );
-              const subtitleText =
-                thread.status === "snoozed"
-                  ? formatSnoozedUntilLabel(thread.snoozedUntil)
-                  : thread.status === "queued"
-                    ? formatQueuedLabel(thread, snap.threads)
-                    : thread.waitingReason ?? thread.subtitle;
-              const collisions = thread.collisions ?? [];
-              const firstCollision = collisions.length > 0 ? collisions[0] : undefined;
-              const isRateLimited = Boolean(
-                thread.rateLimitedUntil && thread.rateLimitedUntil > Date.now(),
-              );
-              const prLabel =
-                thread.prNumber !== undefined
-                  ? `#${thread.prNumber}`
-                  : thread.prUrl || thread.prInfo
-                    ? "PR"
-                    : "";
-              const hasGitLine = Boolean(prLabel || thread.branch);
+          ? [
+              ...visibleItems.map((thread) => {
+                const cachedPerms =
+                  app.timelinesByThread.get(thread.id)?.pendingPermissions ?? [];
+                const threadPerms = mergePermissions(
+                  extractPendingPermissions(thread),
+                  cachedPerms,
+                );
+                const subtitleText =
+                  thread.status === "snoozed"
+                    ? formatSnoozedUntilLabel(thread.snoozedUntil)
+                    : thread.status === "queued"
+                      ? formatQueuedLabel(thread, snap.threads)
+                      : thread.waitingReason ?? thread.subtitle;
+                const trimmedSubtitle = subtitleText.trim();
+                const collisions = thread.collisions ?? [];
+                const firstCollision = collisions.length > 0 ? collisions[0] : undefined;
+                const isRateLimited = Boolean(
+                  thread.rateLimitedUntil && thread.rateLimitedUntil > Date.now(),
+                );
+                const prLabel =
+                  thread.prNumber !== undefined
+                    ? `#${thread.prNumber}`
+                    : thread.prUrl || thread.prInfo
+                      ? "PR"
+                      : "";
+                const hasGitLine = Boolean(prLabel || thread.branch);
+                const collisionHelp = firstCollision
+                  ? collisions.length === 1
+                    ? `Colisión en ${firstCollision.filePath} con ${firstCollision.otherThreadTitle}`
+                    : `${collisions.length} colisiones (${firstCollision.filePath} con ${firstCollision.otherThreadTitle})`
+                  : "";
 
-              return ui.col({ key: thread.id, w: "full", gap: 4 }, [
-                ui.box(
-                  {
-                    w: "full",
-                    px: 8,
-                    py: 6,
-                    radius: 6,
-                    hover: "surface-hover",
-                    press: "surface-press",
-                    cursor: "pointer",
-                    onPress: view.Handler(() => app.selectThread(thread)),
-                  },
-                  [
-                    ui.col({ w: "full", gap: 2 }, [
-                      ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
-                        ui.row({ align: "center", gap: 7, grow: 1, shrink: true, minW: 0 }, [
-                          statusIcon(thread.status),
-                          ui.text(thread.title, {
-                            size: 12,
-                            weight: "medium",
-                            color: thread.status === "resolved" ? "text-weak" : "text-strong",
-                            noWrap: true,
-                            truncate: true,
-                            grow: 1,
-                            shrink: true,
-                            minW: 0,
-                          }),
+                if (isCompact) {
+                  const compactHelpParts: string[] = [];
+                  if (collisionHelp) compactHelpParts.push(collisionHelp);
+                  if (isRateLimited && thread.rateLimitedUntil) {
+                    compactHelpParts.push(
+                      `Cuota limitada (${formatCountdown(thread.rateLimitedUntil)})`,
+                    );
+                  }
+                  if (trimmedSubtitle) compactHelpParts.push(trimmedSubtitle);
+                  const compactHelp = compactHelpParts.join(" · ");
+
+                  return ui.col({ key: thread.id, w: "full", gap: 3 }, [
+                    ui.box(
+                      {
+                        w: "full",
+                        px: 8,
+                        py: 4,
+                        radius: 6,
+                        hover: "surface-hover",
+                        press: "surface-press",
+                        cursor: "pointer",
+                        ...(compactHelp ? { help: compactHelp } : {}),
+                        onPress: view.Handler(() => app.selectThread(thread)),
+                      },
+                      [
+                        ui.row({ w: "full", align: "center", justify: "between", gap: 6 }, [
+                          ui.row({ align: "center", gap: 6, grow: 1, shrink: true, minW: 0 }, [
+                            statusIcon(thread.status),
+                            ui.text(thread.title, {
+                              size: 12,
+                              weight: "medium",
+                              color: thread.status === "resolved" ? "text-weak" : "text-strong",
+                              noWrap: true,
+                              truncate: true,
+                              grow: 1,
+                              shrink: true,
+                              minW: 0,
+                            }),
+                          ]),
+                          ui.row({ align: "center", gap: 5, shrink: false }, [
+                            ...(prLabel ? [renderCompactPrBadge(prLabel, thread.prInfo)] : []),
+                            ui.text(formatRelativeTime(thread.updatedAt), {
+                              size: 11,
+                              color: "text-weaker",
+                              tabular: true,
+                              noWrap: true,
+                              shrink: false,
+                            }),
+                          ]),
                         ]),
-                        ui.row({ align: "center", gap: 5, shrink: false }, [
-                          ...(collisions.length > 0
-                            ? [
-                                ui.icon("warning", {
+                      ],
+                    ),
+                    ...(thread.status === "waiting_on_you" && threadPerms.length > 0
+                      ? [
+                          ui.col({ w: "full", pl: 20, pr: 4, gap: 4 }, [
+                            ...threadPerms.map((perm) =>
+                              renderPermissionCard(view, app, thread.id, perm, sessionId, true),
+                            ),
+                          ]),
+                        ]
+                      : []),
+                  ]);
+                }
+
+                return ui.col({ key: thread.id, w: "full", gap: 4 }, [
+                  ui.box(
+                    {
+                      w: "full",
+                      px: 8,
+                      py: 6,
+                      radius: 6,
+                      hover: "surface-hover",
+                      press: "surface-press",
+                      cursor: "pointer",
+                      onPress: view.Handler(() => app.selectThread(thread)),
+                    },
+                    [
+                      ui.col({ w: "full", gap: 2 }, [
+                        ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
+                          ui.row({ align: "center", gap: 7, grow: 1, shrink: true, minW: 0 }, [
+                            statusIcon(thread.status),
+                            ui.text(thread.title, {
+                              size: 12,
+                              weight: "medium",
+                              color: thread.status === "resolved" ? "text-weak" : "text-strong",
+                              noWrap: true,
+                              truncate: true,
+                              grow: 1,
+                              shrink: true,
+                              minW: 0,
+                            }),
+                          ]),
+                          ui.row({ align: "center", gap: 5, shrink: false }, [
+                            ...(collisions.length > 0
+                              ? [
+                                  ui.icon("warning", {
+                                    size: 11,
+                                    tone: "danger",
+                                    help: collisionHelp || "Colisión de archivos",
+                                  }),
+                                ]
+                              : []),
+                            ui.text(formatRelativeTime(thread.updatedAt), {
+                              size: 11,
+                              color: "text-weaker",
+                              tabular: true,
+                              noWrap: true,
+                              shrink: false,
+                            }),
+                          ]),
+                        ]),
+                        ...(trimmedSubtitle
+                          ? [
+                              ui.box({ pl: 20 }, [
+                                ui.text(trimmedSubtitle, {
                                   size: 11,
-                                  tone: "danger",
-                                  help: firstCollision
-                                    ? `Colisión en ${firstCollision.filePath} con ${firstCollision.otherThreadTitle}`
-                                    : "Colisión de archivos",
+                                  color:
+                                    thread.status === "waiting_on_you"
+                                      ? "status-warning"
+                                      : "text-weak",
+                                  noWrap: true,
+                                  truncate: true,
                                 }),
-                              ]
-                            : []),
-                          ui.text(formatRelativeTime(thread.updatedAt), {
-                            size: 11,
-                            color: "text-weaker",
-                            tabular: true,
-                            noWrap: true,
-                            shrink: false,
-                          }),
+                              ]),
+                            ]
+                          : []),
+                        ...(isRateLimited && thread.rateLimitedUntil
+                          ? [
+                              ui.box({ pl: 20, pt: 1 }, [
+                                ui.row({ align: "center", gap: 4 }, [
+                                  ui.icon("clock", { size: 10, tone: "warning", shrink: false }),
+                                  ui.text(
+                                    `Esperando reset de cuota... (${formatCountdown(thread.rateLimitedUntil)})`,
+                                    {
+                                      size: 10,
+                                      color: "status-warning",
+                                      noWrap: true,
+                                      truncate: true,
+                                    },
+                                  ),
+                                ]),
+                              ]),
+                            ]
+                          : []),
+                        ...(hasGitLine
+                          ? [
+                              ui.box({ pl: 20, pt: 1 }, [
+                                ui.row({ align: "center", gap: 5 }, [
+                                  ui.text("└", { size: 11, color: "text-weaker" }),
+                                  ...(prLabel
+                                    ? [
+                                        ui.text(prLabel, {
+                                          size: 11,
+                                          weight: "medium",
+                                          color: getPrStatusColor(thread.prInfo),
+                                          mono: true,
+                                          noWrap: true,
+                                        }),
+                                        ...renderPrListIndicator(thread.prInfo),
+                                      ]
+                                    : []),
+                                  ...(prLabel && thread.branch
+                                    ? [ui.text("/", { size: 11, color: "text-weaker" })]
+                                    : []),
+                                  ...(thread.branch
+                                    ? [
+                                        ui.text(thread.branch, {
+                                          size: 11,
+                                          color: "text-weaker",
+                                          mono: true,
+                                          noWrap: true,
+                                          truncate: true,
+                                          shrink: true,
+                                          minW: 0,
+                                        }),
+                                      ]
+                                    : []),
+                                ]),
+                              ]),
+                            ]
+                          : []),
+                      ]),
+                    ],
+                  ),
+                  ...(thread.status === "waiting_on_you" && threadPerms.length > 0
+                    ? [
+                        ui.col({ w: "full", pl: 20, pr: 4, gap: 4 }, [
+                          ...threadPerms.map((perm) =>
+                            renderPermissionCard(view, app, thread.id, perm, sessionId, true),
+                          ),
                         ]),
-                      ]),
-                      ui.box({ pl: 20 }, [
-                        ui.text(subtitleText, {
-                          size: 11,
-                          color:
-                            thread.status === "waiting_on_you"
-                              ? "status-warning"
-                              : "text-weak",
-                          noWrap: true,
-                          truncate: true,
+                      ]
+                    : []),
+                ]);
+              }),
+              ...(hiddenInGroup > 0
+                ? [
+                    ui.box({ pl: 20, pt: 2 }, [
+                      ui.button({
+                        text: `Mostrar ${hiddenInGroup} más`,
+                        size: "small",
+                        variant: "ghost-muted",
+                        onPress: view.Handler(() => {
+                          expandedGroups.add(groupExpandKey);
+                          app.notifyChanged();
                         }),
-                      ]),
-                      ...(isRateLimited && thread.rateLimitedUntil
-                        ? [
-                            ui.box({ pl: 20, pt: 1 }, [
-                              ui.row({ align: "center", gap: 4 }, [
-                                ui.icon("clock", { size: 10, tone: "warning", shrink: false }),
-                                ui.text(
-                                  `Esperando reset de cuota... (${formatCountdown(thread.rateLimitedUntil)})`,
-                                  {
-                                    size: 10,
-                                    color: "status-warning",
-                                    noWrap: true,
-                                    truncate: true,
-                                  },
-                                ),
-                              ]),
-                            ]),
-                          ]
-                        : []),
-                      ...(collisions.length > 0 && firstCollision
-                        ? [
-                            ui.box({ pl: 20, pt: 1 }, [
-                              ui.row({ align: "center", gap: 4 }, [
-                                ui.icon("warning", { size: 10, tone: "warning", shrink: false }),
-                                ui.text(
-                                  collisions.length === 1
-                                    ? `Colisión: ${firstCollision.filePath} (${firstCollision.otherThreadTitle})`
-                                    : `${collisions.length} colisiones: ${firstCollision.filePath} (${firstCollision.otherThreadTitle})`,
-                                  {
-                                    size: 10,
-                                    color: "status-warning",
-                                    noWrap: true,
-                                    truncate: true,
-                                  },
-                                ),
-                              ]),
-                            ]),
-                          ]
-                        : []),
-                      ...(hasGitLine
-                        ? [
-                            ui.box({ pl: 20, pt: 1 }, [
-                              ui.row({ align: "center", gap: 5 }, [
-                                ui.text("└", { size: 11, color: "text-weaker" }),
-                                ...(prLabel
-                                  ? [
-                                      ui.text(prLabel, {
-                                        size: 11,
-                                        weight: "medium",
-                                        color: getPrStatusColor(thread.prInfo),
-                                        mono: true,
-                                        noWrap: true,
-                                      }),
-                                      ...renderPrListIndicator(thread.prInfo),
-                                    ]
-                                  : []),
-                                ...(prLabel && thread.branch
-                                  ? [ui.text("/", { size: 11, color: "text-weaker" })]
-                                  : []),
-                                ...(thread.branch
-                                  ? [
-                                      ui.text(thread.branch, {
-                                        size: 11,
-                                        color: "text-weaker",
-                                        mono: true,
-                                        noWrap: true,
-                                        truncate: true,
-                                        shrink: true,
-                                        minW: 0,
-                                      }),
-                                    ]
-                                  : []),
-                              ]),
-                            ]),
-                          ]
-                        : []),
+                      }),
                     ]),
-                  ],
-                ),
-                ...(thread.status === "waiting_on_you" && threadPerms.length > 0
-                  ? [
-                      ui.col({ w: "full", pl: 20, pr: 4, gap: 4 }, [
-                        ...threadPerms.map((perm) =>
-                          renderPermissionCard(view, app, thread.id, perm, sessionId, true),
-                        ),
-                      ]),
-                    ]
-                  : []),
-              ]);
-            })
+                  ]
+                : []),
+            ]
           : []),
       ]),
     );
   }
 
   if (filteredThreads.length === 0) {
-    nodes.push(
-      ui.col({ w: "full", py: 24, px: 12, align: "center", gap: 6 }, [
-        ui.icon(query ? "magnifying-glass" : "branch", { size: 18, color: "icon-weaker" }),
-        ui.text(
-          query ? `Sin hilos que coincidan con "${filterText.trim()}"` : "Todavía no hay hilos",
-          { size: 12, weight: "medium", color: "text-weak", textAlign: "center" },
-        ),
-        ...(!query
-          ? [
-              ui.text(
-                "Pídele al coordinador que delegue tareas en paralelo o pulsa + para lanzar uno.",
-                { size: 11, color: "text-weaker", textAlign: "center", wrap: true },
-              ),
-            ]
-          : []),
-      ]),
-    );
+    if (query) {
+      const hiddenCount = snap.threads.length;
+      nodes.push(
+        renderEmptyState({
+          icon: "magnifying-glass",
+          title: `Sin hilos que coincidan con "${filterText.trim()}"`,
+          body:
+            hiddenCount > 0
+              ? `Hay ${hiddenCount} ${hiddenCount === 1 ? "hilo oculto" : "hilos ocultos"} por el filtro actual.`
+              : "Prueba con otro término de búsqueda.",
+          actionLabel: "Limpiar búsqueda",
+          actionIcon: "close",
+          onAction: view.Handler(() => {
+            if (callbacks?.onClearFilter) {
+              callbacks.onClearFilter();
+            } else if (app.onClearFilter) {
+              app.onClearFilter();
+            } else {
+              app.editors.filterEditor.SetText("");
+              app.notifyChanged();
+            }
+          }),
+        }),
+      );
+    } else {
+      nodes.push(
+        renderEmptyState({
+          icon: "branch",
+          title: "Todavía no hay hilos",
+          body: "Pídele al coordinador que delegue tareas en paralelo o lanza el primero manualmente.",
+          actionLabel: "Lanzar primer hilo",
+          actionIcon: "plus",
+          onAction: view.Handler(() => app.openNewThreadDialog(snap.project.id)),
+        }),
+      );
+    }
   }
 
   return nodes;

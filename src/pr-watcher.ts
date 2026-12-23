@@ -5,7 +5,7 @@ import type { PrCheckStatus, ThreadPrInfo, ThreadStatus } from "./types.ts";
 const execFileAsync = promisify(execFile);
 const GH_PR_VIEW_TIMEOUT_MS = 10_000;
 const GH_PR_VIEW_FIELDS =
-  "state,mergeStateStatus,statusCheckRollup,reviewDecision,title,autoMergeRequest";
+  "state,mergeStateStatus,statusCheckRollup,reviewDecision,title,autoMergeRequest,headRefOid";
 
 const FAILING_CONCLUSIONS = new Set([
   "FAILURE",
@@ -116,6 +116,34 @@ function classifyStatusCheckRollup(rawRollup: unknown): PrCheckStatus {
   return "unknown";
 }
 
+function extractFailingChecks(rawRollup: unknown): string[] {
+  const entries = extractCheckEntries(rawRollup);
+  const failing: string[] = [];
+  const seen = new Set<string>();
+
+  for (const entry of entries) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const conclusion = readString(entry, "conclusion")?.trim().toUpperCase();
+    const state = readString(entry, "state")?.trim().toUpperCase();
+    const isFailing =
+      (conclusion && FAILING_CONCLUSIONS.has(conclusion)) ||
+      (state && FAILING_STATES.has(state));
+    if (!isFailing) continue;
+
+    const name = (
+      readString(entry, "name") ??
+      readString(entry, "context") ??
+      readString(entry, "title")
+    )?.trim();
+    if (name && !seen.has(name)) {
+      seen.add(name);
+      failing.push(name);
+    }
+  }
+
+  return failing;
+}
+
 function detectMergeQueue(parsed: unknown): boolean {
   const autoMergeRequest = prop(parsed, "autoMergeRequest");
   if (typeof autoMergeRequest === "object" && autoMergeRequest !== null) {
@@ -149,9 +177,12 @@ export function parseGhPrViewOutput(
   const state = parsePrState(readString(parsed, "state"));
   if (!state) return undefined;
 
-  const checkStatus = classifyStatusCheckRollup(prop(parsed, "statusCheckRollup"));
+  const rollup = prop(parsed, "statusCheckRollup");
+  const checkStatus = classifyStatusCheckRollup(rollup);
+  const failingChecks = extractFailingChecks(rollup);
   const reviewDecisionRaw = readString(parsed, "reviewDecision")?.trim();
   const titleRaw = readString(parsed, "title")?.trim();
+  const headShaRaw = readString(parsed, "headRefOid")?.trim();
   const mergeQueue = detectMergeQueue(parsed);
 
   return {
@@ -160,6 +191,8 @@ export function parseGhPrViewOutput(
     ...(reviewDecisionRaw ? { reviewDecision: reviewDecisionRaw } : {}),
     mergeQueue,
     ...(titleRaw ? { title: titleRaw } : {}),
+    ...(headShaRaw ? { headSha: headShaRaw } : {}),
+    ...(failingChecks.length > 0 ? { failingChecks } : {}),
     checkedAt: now,
   };
 }

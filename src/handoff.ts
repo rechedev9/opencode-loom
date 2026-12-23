@@ -1,3 +1,4 @@
+import { redactSensitiveText } from "./security.ts";
 import type { ProjectRecord, ThreadRecord } from "./types.ts";
 
 function formatThreadLine(thread: ThreadRecord): string {
@@ -119,5 +120,5 @@ export function buildProjectHandoffMarkdown(
     }
   }
 
-  return `${lines.join("\n").trimEnd()}\n`;
+  return redactSensitiveText(`${lines.join("\n").trimEnd()}\n`);
 }

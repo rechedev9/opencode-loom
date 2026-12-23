@@ -1,6 +1,7 @@
 {
   "name": "opencode-loom",
   "version": "0.4.0",
+  "packageManager": "pnpm@11.22.0",
   "description": "Weave parallel coding threads from one Project Coordinator inside OpenCode V2 and OpenCode Desktop (Rune).",
   "license": "MIT",
   "author": "Luis Reche <rechedev9>",

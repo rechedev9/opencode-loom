@@ -585,10 +585,10 @@ test("1. addContextItem y removeContextItem atómicos en ProjectStore y vía RPC
         ),
         true,
       );
+      assert.equal(harness.instructionsPuts.length, 0);
+      const savedAfterAdd = await store.getSnapshot("proj_ctx");
       assert.equal(
-        harness.instructionsPuts.some(
-          (put) => put.sessionID === "ses_coord_ctx" && String(put.value).includes("Source: src/"),
-        ),
+        savedAfterAdd?.project.contextItems.some((item) => item.label === "Source" && item.target === "src/"),
         true,
       );
 

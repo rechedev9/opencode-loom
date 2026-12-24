@@ -2,6 +2,28 @@
 
 All notable changes to `opencode-loom` are documented in this file.
 
+## [0.8.0] - 2026-12-24
+
+### Added
+- **Deterministic formal verification (`pnpm run verify:formal`):**
+  - Pure thread lifecycle FSM (`src/fsm.ts`) isolating state transitions and side effects.
+  - Exhaustive BFS Model Checker (`src/model-checker.test.ts`, 24 tests, thousands of reachable states verified against safety and liveness invariants).
+  - Mutation testing CI gate (`scripts/mutation-test.mjs`, `pnpm run verify:formal` enforcing `>= 90%`, currently **94.24%**) plus targeted gap coverage in `src/mutation-gaps.test.ts`.
+  - Property-based testing (`src/property.test.ts`, 450 randomized operations + 2,000-thread scaling benchmark).
+  - Deterministic simulation testing (`src/simulation.test.ts`).
+  - AST-based GUI contract gate (`src/gui-contract.test.ts`) checking Rune/Psychoscript constraints and host API usage.
+  - Total suite: **100 tests** passing with `pnpm run check` and `node scripts/mutation-test.mjs --min-score 90` running in CI (`ubuntu-latest`, Node 24).
+- **Strict JSON RPC hardening & startup reconciliation:** `src/rpc-sanitize.ts` recursively strips `undefined` own properties and validates strict JSON outputs so Effect Schema RPC handlers never fail with HTTP 500 `Expected JSON value`, alongside an O(1) NTFS-backed cache in `ProjectStore` and startup reconciliation of stale in-flight threads after restarts.
+- **Resilient `server-rpc` revocation handling in Rune:** `gui/rpc-bridge.ts` detects revoked `server-rpc` capability after GUI hash reloads, retries transient reload failures, and surfaces a clear **Abrir Ajustes** CTA.
+- **Claude Desktop Projects visual parity:** colored sidebar icons with blue activity dot, single-line collapsed `Artefactos >` header, `Sin actividad · N` grouping, purple badges for merged PRs, collapsed `Resuelto · N >` section pinned at the bottom, and complete exclusion of `resolved` threads from Coordinator `<context>`.
+
+### Changed
+- **Full server & GUI modularization:**
+  - Split `src/index.ts` concerns into `src/tools.ts`, `src/rpc-handlers.ts`, `src/server-helpers.ts`, `src/server-timeline.ts`, and `src/server-usage.ts` (covered by `src/server-modules.test.ts`).
+  - Split `gui/` by replacing `gui/thread-view.ts` with `gui/thread-list.ts` and `gui/thread-detail.ts`, and extracting `gui/rpc-bridge.ts` and `gui/dialogs.ts` out of `gui/init.ts`.
+- **Standard model tier updated to Gemini Helium:** project templates (`gui/templates.ts`), Settings placeholder (`gui/settings.ts`), and simulation tests now default the `standard` tier to `google-ai-plan/gemini-helium`.
+- **Docs & version alignment:** bumped `package.json` to `0.8.0` to match `gui/plugin.toml` (`0.8.0`) and updated `README.md`, `CHANGELOG.md`, `docs/architecture.md`, and `AGENTS.md`.
+
 ## [0.7.0] - 2026-12-23
 
 ### Added

@@ -16,9 +16,12 @@
 - **Security hardening (v0.7):** artifact save/read paths are confined to the project directory (blocking `..`, absolute and symlink escapes), tools enforce the caller's Coordinator/worker role, automatic wake-ups and retries are bounded by anti-loop guards, and `HANDOFF.md` exports redact tokens, API keys, and credential-like values.
 - **Closed-loop orchestration (v0.7):** an optional per-project `verifyCommand` gate checks work before `ready_for_review`, failing PR checks trigger CI auto-fix nudges to the owning thread, `dependsOn` threads automatically receive a fan-in of their prerequisites' outcomes, stalled threads auto-escalate `fast → standard → heavy`, and shared-directory collisions come with guided resolution options.
 - **Fast state & UI (v0.7):** `ProjectStore` serves reads from an O(1) in-memory cache invalidated on every mutation, Rune updates granular signals instead of re-rendering whole snapshots, and a compact thread-panel mode plus new shortcuts (`Mod+Alt+W` / `F` / `C` / `D`) keep large projects snappy.
+- **Formal verification & reliability (v0.8):** pure thread lifecycle FSM (`src/fsm.ts`), exhaustive BFS model checker (24 tests, thousands of states verified), mutation testing enforced in CI (`pnpm run verify:formal`, `>= 90%` threshold, currently **94.24%**), property-based testing (450 randomized ops + 2,000-thread benchmark), deterministic simulation testing, and an AST GUI contract gate — **100 tests** in total.
+- **Strict JSON RPC & resilient Rune bridge (v0.8):** recursive strict-JSON sanitization (`src/rpc-sanitize.ts`) prevents HTTP 500 `Expected JSON value` errors, `ProjectStore` adds an O(1) NTFS-backed cache with startup stale-thread reconciliation, and `gui/rpc-bridge.ts` handles revoked `server-rpc` permissions with transient reload retries and an **Abrir Ajustes** CTA.
+- **Claude Desktop Projects visual parity (v0.8):** colored sidebar icons with a blue dot, collapsed single-line `Artefactos >`, `Sin actividad · N` group, purple merged PR badges, collapsed `Resuelto · N >` pinned at the bottom, and `resolved` threads excluded from Coordinator `<context>`.
 - **Session to project in one click:** the session menu includes **Convertir/Mover a proyecto** to adopt an existing session as a Coordinator or thread.
 - **Terminal companion (`./tui`):** a lightweight OpenCode TUI plugin that adds **OpenCode Loom** commands to the command palette to browse projects and active threads, open Mission Control, export a handoff, clean up idle threads, create projects, and refresh PR status without leaving the terminal.
-- **Local-first & multi-model:** runs on your machine with all your local MCP servers, git hooks, and skills. Route threads by tier (**`fast` / `standard` / `heavy`**) or switch any thread's model on the fly, with real per-thread token & cost tracking.
+- **Local-first & multi-model:** runs on your machine with all your local MCP servers, git hooks, and skills. Route threads by tier (**`fast` / `standard` / `heavy`**, with `standard` defaulting to **`google-ai-plan/gemini-helium`**) or switch any thread's model on the fly, with real per-thread token & cost tracking.
 - **Shared memory, context & artifacts:** durable `MEMORY.md` shared across Coordinator and threads, live local file/folder/URL context links, and thread deliverables surfaced in Overview with an embedded viewer (`readArtifactContent`). Export the whole project as `HANDOFF.md` with `exportProjectHandoff`.
 - **Optional git worktree isolation:** work in the shared repo by default (`isolate: false`, saving RAM and letting agents see shared code) or isolate colliding edits into per-thread git worktrees (`isolate: true`).
 
@@ -66,8 +69,9 @@ In **OpenCode Desktop**, open **Settings → Extensions → Plugins**, approve *
 | **Coordinator & Threads** | `project_spawn_thread`, `project_send_to_thread`, `project_read_thread`, `project_report_status`, `project_resolve_thread`, `project_cleanup_threads`, `project_snooze_thread`, automatic `↩` wake-ups via `ctx.session.synthetic` |
 | **Mission Control (v0.6)** | Unified cross-project inbox of threads needing attention (`getWorkspaceOverview`, `project_workspace_overview`), concurrency queue (`maxConcurrentThreads`), dependencies (`dependsOn`), shared-directory collision guard, and `429` rate-limit backoff |
 | **Live Thread View (Rune)** | 3-zone layout (slim header + scrollable timeline & checklist + pinned composer), `Chat \| Cambios` native `ui.diffView`, inline `Aprobar / Denegar` permission cards, floating `#PR` pill, per-thread model picker |
-| **Model Routing & Usage** | Per-project `fast` / `standard` / `heavy` model tiers, automatic tier escalation on stuck/failed threads (v0.7), Coordinator vs thread default models, live token & USD usage breakdown (`getProjectUsage`) |
-| **Security & Guardrails (v0.7)** | Project-confined artifact paths, role checks on tools, anti-loop bounds on automatic wake-ups/retries, secret redaction in `HANDOFF.md` |
+| **Model Routing & Usage** | Per-project `fast` / `standard` / `heavy` model tiers (`standard` defaults to `google-ai-plan/gemini-helium`), automatic tier escalation on stuck/failed threads (v0.7), Coordinator vs thread default models, live token & USD usage breakdown (`getProjectUsage`) |
+| **Security & Guardrails (v0.7–0.8)** | Project-confined artifact paths, role checks on tools, anti-loop bounds on automatic wake-ups/retries, secret redaction in `HANDOFF.md`, strict JSON RPC sanitization (`src/rpc-sanitize.ts`), and resilient `server-rpc` revocation recovery with **Abrir Ajustes** CTA |
+| **Formal Verification (v0.8)** | 100 tests including pure FSM (`src/fsm.ts`), exhaustive BFS model checker (24 tests), property-based testing (450 ops + 2,000-thread benchmark), deterministic simulation testing, AST GUI contract gate, and CI mutation testing (`>= 90%`, currently `94.24%`) |
 | **Orchestration (v0.7)** | `verifyCommand` gate, CI auto-fix for failing linked PRs, automatic fan-in into `dependsOn` threads, guided collision resolution |
 | **Context, Memory & Artifacts** | Live `<context>` injection (`ctx.session.instructions.entry.put`), shared `MEMORY.md`, interactive `Contexto` links opened via `Workspace`, `project_save_artifact`, embedded artifact viewer (`readArtifactContent`), and `HANDOFF.md` export (`exportProjectHandoff`) |
 | **Decisions, Automations & Cross-Project** | `project_ask_decision` (`ctx.session.form`), `Programadas` tab & `project_schedule_task` (`ctx.experimental.automation`), `project_message_project`, desktop notifications & taskbar badge (`App.SetBadge`) |
@@ -132,7 +136,10 @@ git clone https://github.com/rechedev9/opencode-loom.git
 cd opencode-loom
 pnpm install
 pnpm run check
+pnpm run verify:formal
 ```
+
+`pnpm run check` runs server typecheck, GUI typecheck, and all **100** unit/integration/formal tests. `pnpm run verify:formal` additionally runs mutation testing (`node scripts/mutation-test.mjs --min-score 90`, currently **94.24%**), which is also enforced in CI on `ubuntu-latest` / Node 24.
 
 To test a local checkout in OpenCode Desktop, add the local directory URI to `~/.config/opencode/opencode.json(c)`:
 

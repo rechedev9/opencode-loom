@@ -32,10 +32,29 @@ export const GROUP_ORDER: GroupSpec[] = [
   { status: "working", label: "Trabajando", defaultOpen: true },
   { status: "landing", label: "Integrando", defaultOpen: true },
   { status: "queued", label: "En cola", defaultOpen: true },
-  { status: "idle", label: "Inactivos", defaultOpen: true },
+  { status: "idle", label: "Sin actividad", defaultOpen: true },
   { status: "snoozed", label: "Pospuestos", defaultOpen: false },
-  { status: "resolved", label: "Resueltos", defaultOpen: false },
+  { status: "resolved", label: "Resuelto", defaultOpen: false },
 ];
+
+const PROJECT_FOLDER_COLORS: readonly SemanticToken[] = [
+  "avatar-orange",
+  "avatar-blue",
+  "avatar-pink",
+  "avatar-green",
+  "avatar-purple",
+];
+
+export function getProjectFolderColor(name: string): SemanticToken {
+  const normalized = name.trim().toLowerCase();
+  let hash = 2166136261;
+  for (let i = 0; i < normalized.length; i += 1) {
+    hash ^= normalized.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  const idx = (hash >>> 0) % PROJECT_FOLDER_COLORS.length;
+  return PROJECT_FOLDER_COLORS[idx] ?? "avatar-blue";
+}
 
 export const LABEL_MUTED: UiTextProps = Object.freeze({
   size: 11,
@@ -578,13 +597,11 @@ export function formatPrBadgeText(prNumber?: number, prInfo?: ThreadPrInfo): str
 
 export function getPrStatusColor(prInfo?: ThreadPrInfo): SemanticToken {
   if (!prInfo) return "status-success";
-  if (prInfo.state === "MERGED" || prInfo.state === "CLOSED") {
-    return "text-muted";
-  }
-  if (prInfo.checkStatus === "passing") return "status-success";
+  if (prInfo.state === "MERGED") return "avatar-purple";
+  if (prInfo.state === "CLOSED") return "text-muted";
   if (prInfo.checkStatus === "failing") return "status-danger";
   if (prInfo.checkStatus === "pending") return "status-warning";
-  return "text-weak";
+  return "status-success";
 }
 
 export function getPrStatusTone(prInfo?: ThreadPrInfo): Tone | undefined {
@@ -592,10 +609,9 @@ export function getPrStatusTone(prInfo?: ThreadPrInfo): Tone | undefined {
   if (prInfo.state === "MERGED" || prInfo.state === "CLOSED") {
     return undefined;
   }
-  if (prInfo.checkStatus === "passing") return "success";
   if (prInfo.checkStatus === "failing") return "danger";
   if (prInfo.checkStatus === "pending") return "warning";
-  return undefined;
+  return "success";
 }
 
 export function getPrPillFill(prInfo?: ThreadPrInfo): SemanticToken {
@@ -603,10 +619,9 @@ export function getPrPillFill(prInfo?: ThreadPrInfo): SemanticToken {
   if (prInfo.state === "MERGED" || prInfo.state === "CLOSED") {
     return "surface-1";
   }
-  if (prInfo.checkStatus === "passing") return "status-success-bg";
   if (prInfo.checkStatus === "failing") return "status-danger-bg";
   if (prInfo.checkStatus === "pending") return "status-warning-bg";
-  return "surface-1";
+  return "status-success-bg";
 }
 
 function parseStringArray(raw: unknown): string[] | undefined {
@@ -1065,6 +1080,28 @@ export function deriveContextLabel(target: string): string {
   return trimmed;
 }
 
+export function formatSnoozedUntilLabel(snoozedUntil?: number): string {
+  if (!snoozedUntil || !Number.isFinite(snoozedUntil)) return "Pospuesto";
+  const d = new Date(snoozedUntil);
+  const hh = d.getHours();
+  const mm = d.getMinutes();
+  const timeStr = `${hh < 10 ? `0${hh}` : String(hh)}:${mm < 10 ? `0${mm}` : String(mm)}`;
+  const countdown = formatCountdown(snoozedUntil);
+  return countdown && countdown !== "ahora"
+    ? `Pospuesto hasta ${timeStr} (${countdown})`
+    : `Pospuesto hasta ${timeStr}`;
+}
+
+export function formatQueuedLabel(thread: ThreadRecord, allThreads: ThreadRecord[]): string {
+  const deps = thread.dependsOn ?? [];
+  if (deps.length === 0) return "En cola esperando turno";
+  const names = deps.map((depId) => {
+    const match = allThreads.find((t) => t.id === depId);
+    return match ? match.title : depId;
+  });
+  return `En cola · esperando a: ${names.join(", ")}`;
+}
+
 export function statusIcon(status: ThreadStatus): UiNode {
   if (status === "working") {
     return ui.loader({ size: 12 });
@@ -1079,15 +1116,15 @@ export function statusIcon(status: ThreadStatus): UiNode {
     return ui.icon("branch", { size: 13, tone: "accent" });
   }
   if (status === "queued") {
-    return ui.icon("bullet-list", { size: 13, color: "icon-weak" });
+    return ui.icon("bullet-list", { size: 12, color: "icon-weak" });
   }
   if (status === "snoozed") {
-    return ui.icon("clock", { size: 13, color: "icon-weak" });
+    return ui.icon("clock", { size: 12, color: "icon-weak" });
   }
   if (status === "resolved") {
-    return ui.icon("check", { size: 13, color: "icon-weaker" });
+    return ui.icon("check", { size: 12, color: "icon-weaker" });
   }
-  return ui.icon("clock", { size: 13, color: "icon-weak" });
+  return ui.icon("clock", { size: 12, color: "icon-weaker" });
 }
 
 export function statusLabel(status: ThreadStatus): string {
@@ -1098,7 +1135,7 @@ export function statusLabel(status: ThreadStatus): string {
   if (status === "queued") return "En cola";
   if (status === "snoozed") return "Pospuesto";
   if (status === "resolved") return "Resuelto";
-  return "Inactivo";
+  return "Sin actividad";
 }
 
 export function contextItemIcon(kind: ContextItem["kind"]): IconName {

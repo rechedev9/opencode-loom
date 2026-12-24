@@ -30,7 +30,7 @@ export const PROJECT_TEMPLATES: readonly ProjectTemplate[] = [
     ].join("\n"),
     modelTiers: {
       fast: "google-ai-plan/gemini-4-flash",
-      standard: "google-ai-plan/gemini-4-hydrogen",
+      standard: "google-ai-plan/gemini-helium",
       heavy: "google-ai-plan/gemini-4-neon#high",
     },
   },
@@ -46,7 +46,7 @@ export const PROJECT_TEMPLATES: readonly ProjectTemplate[] = [
     ].join("\n"),
     modelTiers: {
       fast: "google-ai-plan/gemini-4-flash",
-      standard: "google-ai-plan/gemini-4-hydrogen",
+      standard: "google-ai-plan/gemini-helium",
       heavy: "google-ai-plan/gemini-4-neon#high",
     },
   },
@@ -62,7 +62,7 @@ export const PROJECT_TEMPLATES: readonly ProjectTemplate[] = [
     ].join("\n"),
     modelTiers: {
       fast: "google-ai-plan/gemini-4-flash",
-      standard: "google-ai-plan/gemini-4-hydrogen",
+      standard: "google-ai-plan/gemini-helium",
       heavy: "google-ai-plan/gemini-4-neon#high",
     },
   },

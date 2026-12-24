@@ -189,7 +189,7 @@ export function registerProjectSettingsDialog(
                     ui.field({
                       key: "settings-tier-standard",
                       editor: settingsTierStandardEditor,
-                      placeholder: "Ej. google-ai-plan/gemini-4-hydrogen",
+                      placeholder: "Ej. google-ai-plan/gemini-helium",
                       mono: true,
                     }),
                   ]),

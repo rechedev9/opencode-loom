@@ -104,6 +104,11 @@ export interface ThreadViewCallbacks {
   onClearFilter?: () => void;
 }
 
+export interface ThreadViewActions extends ThreadViewCallbacks {
+  onSnoozeForMinutes?: (threadId: string, minutes: number) => void;
+  onUnsnoozeById?: (threadId: string) => void;
+}
+
 export interface ProjectSummary {
   id: string;
   name: string;

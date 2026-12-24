@@ -35,12 +35,9 @@ import { renderArtifactPreview } from "./artifact-viewer";
 import { registerMessageFooterSlot } from "./footer";
 import { renderMissionControlView } from "./mission-control";
 import { registerProjectHeaderSlot, registerSidebarSlot } from "./sidebar";
-import {
-  registerNewThreadDialog,
-  renderThreadDetail,
-  renderThreadsList,
-  type ThreadViewActions,
-} from "./thread-view";
+import { renderThreadDetail } from "./thread-detail";
+import { registerNewThreadDialog, renderThreadsList } from "./thread-list";
+import type { ThreadViewActions } from "./types";
 import {
   registerContextDialogs,
   renderAutomationsTab,

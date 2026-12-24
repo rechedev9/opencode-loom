@@ -285,7 +285,7 @@ test("deterministic multi-project simulation: DAGs, maxConcurrentThreads, 429, c
       autoEscalateTier: true,
       modelTiers: {
         fast: "opencode/deepseek-v4.1-flash-free#high",
-        standard: "google-ai-plan/gemini-4-hydrogen",
+        standard: "google-ai-plan/gemini-helium",
         heavy: "google-ai-plan/gemini-4-neon#high",
       },
     });

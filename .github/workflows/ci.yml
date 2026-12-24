@@ -26,4 +26,7 @@ jobs:
         env:
           # Node 22.6–22.17 need the flag explicitly; 22.18+ and 24+ accept it as a no-op.
           NODE_OPTIONS: ${{ matrix.node == 22 && '--experimental-strip-types' || '' }}
+      - if: matrix.os == 'ubuntu-latest' && matrix.node == 24
+        name: Formal mutation testing threshold (>= 90%)
+        run: node scripts/mutation-test.mjs --min-score 90
       - run: pnpm pack --dry-run

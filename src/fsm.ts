@@ -35,13 +35,7 @@ export type ThreadEvent =
   | { readonly type: "reopen"; readonly threadID: string }
   | { readonly type: "pause_project" }
   | { readonly type: "resume_project" }
-  | {
-      readonly type: "pr_updated";
-      readonly threadID: string;
-      readonly state: "OPEN" | "MERGED" | "CLOSED";
-      readonly checkStatus: PrCheckStatus;
-      readonly mergeQueue?: boolean;
-    };
+  | { readonly type: "pr_updated"; readonly threadID: string; readonly state: "OPEN" | "MERGED" | "CLOSED"; readonly checkStatus: PrCheckStatus; readonly mergeQueue?: boolean };
 
 export type FsmEffect =
   | { readonly type: "start_thread"; readonly threadID: string }
@@ -119,10 +113,7 @@ function indexThreads(threads: readonly FsmThread[]): ReadonlyMap<string, FsmThr
   return byId;
 }
 
-function areDependenciesSatisfied(
-  thread: DependencyNode,
-  byId: ReadonlyMap<string, FsmThread>,
-): boolean {
+function areDependenciesSatisfied(thread: DependencyNode, byId: ReadonlyMap<string, FsmThread>): boolean {
   if (!thread.dependsOn || thread.dependsOn.length === 0) return true;
   for (const depID of thread.dependsOn) {
     if (!depID || depID === thread.id) continue;
@@ -146,11 +137,7 @@ function countQueuedDependents(threads: readonly FsmThread[]): ReadonlyMap<strin
   return counts;
 }
 
-function setCleanStatus(
-  thread: FsmThread,
-  status: ThreadStatus,
-  extras?: CleanStatusExtras,
-): FsmThread {
+function setCleanStatus(thread: FsmThread, status: ThreadStatus, extras?: CleanStatusExtras): FsmThread {
   return {
     id: thread.id,
     status,
@@ -169,11 +156,7 @@ function buildAdjacencyMap(nodes: readonly DependencyNode[]): Map<string, readon
   return adj;
 }
 
-function dfsHasCycleFrom(
-  nodeID: string,
-  adj: ReadonlyMap<string, readonly string[]>,
-  marks: Map<string, number>,
-): boolean {
+function dfsHasCycleFrom(nodeID: string, adj: ReadonlyMap<string, readonly string[]>, marks: Map<string, number>): boolean {
   const mark = marks.get(nodeID) ?? 0;
   if (mark === 1) return true;
   if (mark === 2) return false;
@@ -237,45 +220,35 @@ function reconcileAndDrain(
 
   const maxConcurrent = normalizeMaxConcurrent(maxConcurrentThreads);
   if (maxConcurrent !== undefined) {
-    const activeWorking = threads.filter(
-      (thread) => thread.status === "working" && !isActivelyRateLimited(thread, now),
-    );
+    const activeWorking = threads.filter((t) => t.status === "working" && !isActivelyRateLimited(t, now));
     if (activeWorking.length > maxConcurrent) {
       const demoteIDs = new Set<string>(
         [...activeWorking]
           .sort((a, b) => {
             const expDiff = (expiredNowIDs.has(b.id) ? 1 : 0) - (expiredNowIDs.has(a.id) ? 1 : 0);
             if (expDiff !== 0) return expDiff;
-            if (b.createdAt !== a.createdAt) return b.createdAt - a.createdAt;
-            return b.id.localeCompare(a.id);
+            return b.createdAt !== a.createdAt ? b.createdAt - a.createdAt : b.id.localeCompare(a.id);
           })
           .slice(0, activeWorking.length - maxConcurrent)
           .map((item) => item.id),
       );
-      threads = threads.map((thread) =>
-        demoteIDs.has(thread.id) ? setCleanStatus(thread, "queued") : thread,
-      );
+      threads = threads.map((t) => (demoteIDs.has(t.id) ? setCleanStatus(t, "queued") : t));
     }
   }
 
   if (!paused) {
     let availableSlots =
-      maxConcurrent === undefined
-        ? Infinity
-        : Math.max(0, maxConcurrent - countActiveWorking(threads, now));
-
+      maxConcurrent === undefined ? Infinity : Math.max(0, maxConcurrent - countActiveWorking(threads, now));
     if (availableSlots > 0) {
       const byId = indexThreads(threads);
       const fanOut = countQueuedDependents(threads);
       const queued = threads
-        .filter((thread) => thread.status === "queued")
+        .filter((t) => t.status === "queued")
         .sort((a, b) => {
           const fanDiff = (fanOut.get(b.id) ?? 0) - (fanOut.get(a.id) ?? 0);
           if (fanDiff !== 0) return fanDiff;
-          if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
-          return a.id.localeCompare(b.id);
+          return a.createdAt !== b.createdAt ? a.createdAt - b.createdAt : a.id.localeCompare(b.id);
         });
-
       const promotedIDs = new Set<string>();
       for (const candidate of queued) {
         if (availableSlots <= 0) break;
@@ -284,16 +257,13 @@ function reconcileAndDrain(
         if (!isActivelyRateLimited(candidate, now)) availableSlots -= 1;
         effects.push({ type: "start_thread", threadID: candidate.id });
       }
-
       if (promotedIDs.size > 0) {
-        threads = threads.map((thread) =>
-          promotedIDs.has(thread.id)
-            ? setCleanStatus(thread, "working", {
-                ...(isActivelyRateLimited(thread, now)
-                  ? { rateLimitedUntil: thread.rateLimitedUntil }
-                  : {}),
+        threads = threads.map((t) =>
+          promotedIDs.has(t.id)
+            ? setCleanStatus(t, "working", {
+                ...(isActivelyRateLimited(t, now) ? { rateLimitedUntil: t.rateLimitedUntil } : {}),
               })
-            : thread,
+            : t,
         );
       }
     }
@@ -306,18 +276,13 @@ function reconcileAndDrain(
   };
 }
 
-export function transitionThread(
-  state: FsmState,
-  event: ThreadEvent,
-  now: number,
-): TransitionResult {
+export function transitionThread(state: FsmState, event: ThreadEvent, now: number): TransitionResult {
   const effects: FsmEffect[] = [];
   const recentlyClearedRateLimitIDs = new Set<string>();
   let paused = state.paused;
   let threads: readonly FsmThread[] = state.threads;
 
-  const findThread = (threadID: string): FsmThread | undefined =>
-    threads.find((item) => item.id === threadID);
+  const findThread = (threadID: string): FsmThread | undefined => threads.find((item) => item.id === threadID);
   const updateTarget = (target: FsmThread, status: ThreadStatus, extras?: CleanStatusExtras): void => {
     const updated = setCleanStatus(target, status, extras);
     threads = threads.map((item) => (item.id === updated.id ? updated : item));
@@ -327,11 +292,9 @@ export function transitionThread(
     case "pause_project":
       paused = true;
       break;
-
     case "resume_project":
       paused = false;
       break;
-
     case "spawn": {
       const id = event.threadID.trim();
       const dependsOn = sanitizeDependsOn(event.dependsOn);
@@ -353,7 +316,6 @@ export function transitionThread(
       }
       break;
     }
-
     case "execution_started": {
       const target = findThread(event.threadID);
       if (target && target.status !== "resolved") {
@@ -369,15 +331,12 @@ export function transitionThread(
       }
       break;
     }
-
     case "execution_succeeded": {
       const target = findThread(event.threadID);
       if (target && target.status === "working") {
         if (event.verifyRequired) {
           updateTarget(target, "working", {
-            ...(isActivelyRateLimited(target, now)
-              ? { rateLimitedUntil: target.rateLimitedUntil }
-              : {}),
+            ...(isActivelyRateLimited(target, now) ? { rateLimitedUntil: target.rateLimitedUntil } : {}),
           });
           effects.push({ type: "run_verify", threadID: target.id });
         } else {
@@ -391,7 +350,6 @@ export function transitionThread(
       }
       break;
     }
-
     case "execution_failed": {
       const target = findThread(event.threadID);
       if (target && target.status === "working") {
@@ -406,29 +364,19 @@ export function transitionThread(
       }
       break;
     }
-
     case "permission_asked": {
       const target = findThread(event.threadID);
-      if (
-        target &&
-        (target.status === "working" ||
-          target.status === "waiting_on_you" ||
-          target.status === "landing")
-      ) {
-        updateTarget(target, "waiting_on_you", {
-          waitingReason: event.reason.trim() || "Permission required",
-        });
+      if (target && (target.status === "working" || target.status === "waiting_on_you" || target.status === "landing")) {
+        updateTarget(target, "waiting_on_you", { waitingReason: event.reason.trim() || "Permission required" });
         effects.push({ type: "notify_coordinator", threadID: target.id, reason: "permission_asked" });
       }
       break;
     }
-
     case "permission_replied": {
       const target = findThread(event.threadID);
       if (target && target.status === "waiting_on_you") updateTarget(target, "queued");
       break;
     }
-
     case "rate_limited": {
       const target = findThread(event.threadID);
       if (target && target.status === "working") {
@@ -441,25 +389,19 @@ export function transitionThread(
       }
       break;
     }
-
     case "snooze": {
       const target = findThread(event.threadID);
       if (target && target.status !== "resolved" && Number.isFinite(event.until)) {
         const note = event.note?.trim();
-        updateTarget(target, "snoozed", {
-          snoozedUntil: event.until,
-          ...(note ? { snoozeNote: note } : {}),
-        });
+        updateTarget(target, "snoozed", { snoozedUntil: event.until, ...(note ? { snoozeNote: note } : {}) });
       }
       break;
     }
-
     case "unsnooze": {
       const target = findThread(event.threadID);
       if (target && target.status === "snoozed") updateTarget(target, "idle");
       break;
     }
-
     case "snooze_expired": {
       const target = findThread(event.threadID);
       if (
@@ -469,27 +411,22 @@ export function transitionThread(
         Number.isFinite(target.snoozedUntil) &&
         target.snoozedUntil <= now
       ) {
-        const reason = target.snoozeNote?.trim()
-          ? `Reminder: ${target.snoozeNote.trim()}`
-          : "Snooze expired";
+        const reason = target.snoozeNote?.trim() ? `Reminder: ${target.snoozeNote.trim()}` : "Snooze expired";
         updateTarget(target, "waiting_on_you", { waitingReason: reason });
         effects.push({ type: "notify_coordinator", threadID: target.id, reason });
       }
       break;
     }
-
     case "resolve": {
       const target = findThread(event.threadID);
       if (target) updateTarget(target, "resolved");
       break;
     }
-
     case "reopen": {
       const target = findThread(event.threadID);
       if (target && target.status === "resolved") updateTarget(target, "idle");
       break;
     }
-
     case "pr_updated": {
       const target = findThread(event.threadID);
       if (target && target.status !== "resolved") {
@@ -534,8 +471,7 @@ export function checkFsmInvariants(state: FsmState, now: number): string[] {
 
   const byId = indexThreads(state.threads);
   if (!state.paused) {
-    const availableSlots =
-      maxConcurrent === undefined ? Infinity : Math.max(0, maxConcurrent - activeWorking);
+    const availableSlots = maxConcurrent === undefined ? Infinity : Math.max(0, maxConcurrent - activeWorking);
     if (availableSlots > 0) {
       for (const thread of state.threads) {
         if (thread.status === "queued" && areDependenciesSatisfied(thread, byId)) {
@@ -552,15 +488,9 @@ export function checkFsmInvariants(state: FsmState, now: number): string[] {
   }
 
   for (const thread of state.threads) {
-    if (
-      thread.status === "snoozed" &&
-      (thread.snoozedUntil === undefined || !Number.isFinite(thread.snoozedUntil))
-    ) {
-      violations.push(
-        `Snooze invariant violation: snoozed thread "${thread.id}" is missing a finite snoozedUntil`,
-      );
+    if (thread.status === "snoozed" && (thread.snoozedUntil === undefined || !Number.isFinite(thread.snoozedUntil))) {
+      violations.push(`Snooze invariant violation: snoozed thread "${thread.id}" is missing a finite snoozedUntil`);
     }
-
     if (thread.status === "resolved") {
       if (thread.waitingReason !== undefined) {
         violations.push(`Resolved invariant violation: resolved thread "${thread.id}" still has waitingReason`);

@@ -41,7 +41,8 @@
     "typecheck": "tsc --noEmit",
     "typecheck:gui": "tsc -p gui/tsconfig.json --noEmit",
     "test": "node --experimental-strip-types --test src/**/*.test.ts",
-    "check": "pnpm run typecheck && pnpm run typecheck:gui && pnpm test"
+    "check": "pnpm run typecheck && pnpm run typecheck:gui && pnpm test",
+    "verify:formal": "pnpm run check && node scripts/mutation-test.mjs --min-score 90"
   },
   "dependencies": {
     "@opencode/plugin": "2.6.7"

@@ -12,6 +12,7 @@
  *   node scripts/mutation-test.mjs --module=security
  *   node scripts/mutation-test.mjs --concurrency=4
  *   node scripts/mutation-test.mjs --json
+ *   node scripts/mutation-test.mjs --min-score 90
  */
 
 import { spawn } from "node:child_process";
@@ -50,6 +51,12 @@ const TARGETS = [
     testFiles: ["src/v06.test.ts", "src/v07.test.ts", "src/mutation-gaps.test.ts"],
     testNamePattern: "handoff\\.ts|\\[handoff\\]",
   },
+  {
+    name: "fsm",
+    file: "src/fsm.ts",
+    testFiles: ["src/model-checker.test.ts"],
+    testNamePattern: "\\[fsm\\]",
+  },
 ];
 
 function parseArgs(argv) {
@@ -57,8 +64,19 @@ function parseArgs(argv) {
   let moduleFilter = null;
   let jsonOutput = false;
   let timeoutMs = 15_000;
+  let minScore = null;
 
-  for (const arg of argv) {
+  const parseMinScore = (raw) => {
+    const parsed = Number(raw);
+    if (raw === undefined || raw.trim() === "" || !Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+      console.error(`Invalid --min-score value: ${String(raw)} (expected a number between 0 and 100)`);
+      process.exit(2);
+    }
+    return parsed;
+  };
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
     if (arg.startsWith("--concurrency=")) {
       const parsed = Number.parseInt(arg.slice("--concurrency=".length), 10);
       if (Number.isFinite(parsed) && parsed > 0) concurrency = parsed;
@@ -69,10 +87,15 @@ function parseArgs(argv) {
     } else if (arg.startsWith("--timeout=")) {
       const parsed = Number.parseInt(arg.slice("--timeout=".length), 10);
       if (Number.isFinite(parsed) && parsed > 0) timeoutMs = parsed;
+    } else if (arg === "--min-score") {
+      i += 1;
+      minScore = parseMinScore(argv[i]);
+    } else if (arg.startsWith("--min-score=")) {
+      minScore = parseMinScore(arg.slice("--min-score=".length));
     }
   }
 
-  return { concurrency, moduleFilter, jsonOutput, timeoutMs };
+  return { concurrency, moduleFilter, jsonOutput, timeoutMs, minScore };
 }
 
 /**
@@ -286,7 +309,7 @@ function isTypeOrImportLine(lineText) {
 }
 
 /**
- * Domain-specific semantic mutators targeting critical invariants across the 4 core modules.
+ * Domain-specific semantic mutators targeting critical invariants across the 5 core modules.
  */
 const SEMANTIC_RULES = {
   "src/security.ts": [
@@ -589,6 +612,104 @@ const SEMANTIC_RULES = {
       description: "Skip PR metadata suffix when prInfo is present",
       find: "const prMeta = thread.prInfo",
       replace: "const prMeta = false && thread.prInfo",
+    },
+  ],
+  "src/fsm.ts": [
+    {
+      category: "fsm/cycle-guard",
+      description: "Skip direct self-loop check in hasDependencyCycle",
+      find: "if (cleanedDeps.includes(id)) return true;",
+      replace: "if (false) return true;",
+    },
+    {
+      category: "fsm/cycle-guard",
+      description: "Skip cycle guard on spawn",
+      find: "if (id && !findThread(id) && !hasDependencyCycle(threads, id, dependsOn)) {",
+      replace: "if (id && !findThread(id)) {",
+    },
+    {
+      category: "fsm/paused",
+      description: "Bypass paused check in reconcileAndDrain",
+      find: "if (!paused) {",
+      replace: "if (true) {",
+    },
+    {
+      category: "fsm/depends-on",
+      description: "Skip areDependenciesSatisfied check in reconcileAndDrain",
+      find: "if (!areDependenciesSatisfied(candidate, byId)) continue;",
+      replace: "if (false) continue;",
+    },
+    {
+      category: "fsm/fan-out",
+      description: "Invert fan-out priority ordering in reconcileAndDrain",
+      find: "const fanDiff = (fanOut.get(b.id) ?? 0) - (fanOut.get(a.id) ?? 0);",
+      replace: "const fanDiff = (fanOut.get(a.id) ?? 0) - (fanOut.get(b.id) ?? 0);",
+    },
+    {
+      category: "fsm/fan-out",
+      description: "Disable fan-out priority ordering in reconcileAndDrain",
+      find: "const fanDiff = (fanOut.get(b.id) ?? 0) - (fanOut.get(a.id) ?? 0);",
+      replace: "const fanDiff = 0;",
+    },
+    {
+      category: "fsm/rate-limit",
+      description: "Always count rate-limited threads in countActiveWorking",
+      find: 'if (thread.status === "working" && !isActivelyRateLimited(thread, now)) count += 1;',
+      replace: 'if (thread.status === "working") count += 1;',
+    },
+    {
+      category: "fsm/rate-limit",
+      description: "Consume concurrency slot when promoting a rate-limited queued thread",
+      find: "if (!isActivelyRateLimited(candidate, now)) availableSlots -= 1;",
+      replace: "availableSlots -= 1;",
+    },
+    {
+      category: "fsm/demotion",
+      description: "Invert recently-expired rate-limit demotion priority",
+      find: "const expDiff = (expiredNowIDs.has(b.id) ? 1 : 0) - (expiredNowIDs.has(a.id) ? 1 : 0);",
+      replace: "const expDiff = (expiredNowIDs.has(a.id) ? 1 : 0) - (expiredNowIDs.has(b.id) ? 1 : 0);",
+    },
+    {
+      category: "fsm/fifo",
+      description: "Invert FIFO createdAt tie-breaker ordering when draining queue",
+      find: "return a.createdAt !== b.createdAt ? a.createdAt - b.createdAt : a.id.localeCompare(b.id);",
+      replace: "return a.createdAt !== b.createdAt ? b.createdAt - a.createdAt : a.id.localeCompare(b.id);",
+    },
+    {
+      category: "fsm/resolved",
+      description: "Allow transitions/notifications on resolved threads",
+      find: 'if (target && target.status !== "resolved") {',
+      replace: "if (target) {",
+    },
+    {
+      category: "fsm/resolved",
+      description: "Skip waitingReason invariant check for resolved threads",
+      find: "if (thread.waitingReason !== undefined) {",
+      replace: "if (false) {",
+    },
+    {
+      category: "fsm/resolved",
+      description: "Skip snoozedUntil invariant check for resolved threads",
+      find: "if (thread.snoozedUntil !== undefined) {",
+      replace: "if (false) {",
+    },
+    {
+      category: "fsm/invariants",
+      description: "Skip cycle detection check in checkFsmInvariants",
+      find: "if (graphHasAnyCycle(state.threads)) {",
+      replace: "if (false) {",
+    },
+    {
+      category: "fsm/invariants",
+      description: "Skip queue deadlock check in checkFsmInvariants",
+      find: 'if (thread.status === "queued" && areDependenciesSatisfied(thread, byId)) {',
+      replace: "if (false) {",
+    },
+    {
+      category: "fsm/snooze",
+      description: "Skip snoozedUntil expiration boundary check",
+      find: "target.snoozedUntil <= now",
+      replace: "true",
     },
   ],
 };
@@ -945,6 +1066,8 @@ async function main() {
     const totalSurvived = results.filter((r) => r.outcome === "survived");
     const validTotal = results.length - totalInvalid.length;
     const overallScore = validTotal === 0 ? 100 : (totalKilled / validTotal) * 100;
+    const roundedScore = Number(overallScore.toFixed(2));
+    const belowMinScore = opts.minScore !== null && roundedScore < opts.minScore;
 
     if (opts.jsonOutput) {
       console.log(
@@ -955,13 +1078,20 @@ async function main() {
             killed: totalKilled,
             survived: totalSurvived.length,
             invalid: totalInvalid.length,
-            score: Number(overallScore.toFixed(2)),
+            score: roundedScore,
+            ...(opts.minScore !== null ? { minScore: opts.minScore, passed: !belowMinScore } : {}),
             modules: perModule,
           },
           null,
           2,
         ),
       );
+      if (belowMinScore) {
+        console.error(
+          `Mutation score ${roundedScore.toFixed(2)}% is below required minimum ${opts.minScore}%.`,
+        );
+        process.exitCode = 1;
+      }
       return;
     }
 
@@ -995,6 +1125,13 @@ async function main() {
       }
     } else {
       console.log("\nAll mutants killed! 100% mutation score.");
+    }
+
+    if (belowMinScore) {
+      console.error(
+        `\nMutation score ${roundedScore.toFixed(2)}% is below required minimum ${opts.minScore}%.`,
+      );
+      process.exitCode = 1;
     }
   } finally {
     process.off("SIGINT", onSignal);

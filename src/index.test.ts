@@ -563,17 +563,25 @@ test("multi-workspace: solo la instancia dueña de la carpeta procesa eventos y 
       alpha.eventChannel.push({ type: "session.execution.succeeded", sessionID: "ses_alpha_live" });
       beta.eventChannel.push({ type: "session.execution.succeeded", sessionID: "ses_alpha_live" });
 
-      // Wait briefly for async event handling and startup auto-resolve.
-      await new Promise((resolve) => setTimeout(resolve, 80));
+      // Wait deterministically for async event handling and startup auto-resolve.
+      const deadline = Date.now() + 2000;
+      let updatedAlphaThread = await store.getThread("thr_alpha_live");
+      let updatedBetaStale = await store.getThread("thr_beta_stale");
+      while (
+        Date.now() < deadline &&
+        (updatedAlphaThread?.status !== "idle" || updatedBetaStale?.status !== "resolved")
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        updatedAlphaThread = await store.getThread("thr_alpha_live");
+        updatedBetaStale = await store.getThread("thr_beta_stale");
+      }
 
-      const updatedAlphaThread = await store.getThread("thr_alpha_live");
       assert.ok(updatedAlphaThread);
       assert.equal(updatedAlphaThread.status, "idle");
       assert.equal(alpha.synthetics.length, 1);
       assert.equal(beta.synthetics.length, 0);
 
       // Beta auto-resolved its own stale idle thread; Alpha did not touch Beta's project.
-      const updatedBetaStale = await store.getThread("thr_beta_stale");
       assert.ok(updatedBetaStale);
       assert.equal(updatedBetaStale.status, "resolved");
       assert.equal(

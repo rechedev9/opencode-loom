@@ -9,6 +9,7 @@ import type {
   GroupSpec,
   ModelTier,
   ModelTiersConfig,
+  PendingFormInfo,
   PendingPermission,
   PrCheckStatus,
   ProjectSnapshot,
@@ -43,6 +44,36 @@ const PROJECT_FOLDER_COLORS: readonly SemanticToken[] = [
   "avatar-pink",
   "avatar-green",
   "avatar-purple",
+];
+
+export const PROJECT_ICON_CHOICES: readonly { icon: BuiltinIconName; label: string }[] = [
+  { icon: "folder", label: "Carpeta" },
+  { icon: "code", label: "Código" },
+  { icon: "terminal", label: "Terminal" },
+  { icon: "globe", label: "Web" },
+  { icon: "cube", label: "Paquete" },
+  { icon: "branch", label: "Rama" },
+  { icon: "server", label: "Servidor" },
+  { icon: "flask", label: "Experimento" },
+  { icon: "brain", label: "IA" },
+  { icon: "shield", label: "Seguridad" },
+  { icon: "window-analytics", label: "Analítica" },
+  { icon: "monitor", label: "App" },
+  { icon: "extensions", label: "Plugin" },
+  { icon: "workspace", label: "Workspace" },
+  { icon: "mcp", label: "MCP" },
+  { icon: "graduation-cap", label: "Estudio" },
+];
+
+export const PROJECT_COLOR_CHOICES: readonly { color: SemanticToken; label: string }[] = [
+  { color: "avatar-orange", label: "Naranja" },
+  { color: "avatar-yellow", label: "Amarillo" },
+  { color: "avatar-cyan", label: "Cian" },
+  { color: "avatar-green", label: "Verde" },
+  { color: "avatar-red", label: "Rojo" },
+  { color: "avatar-pink", label: "Rosa" },
+  { color: "avatar-blue", label: "Azul" },
+  { color: "avatar-purple", label: "Morado" },
 ];
 
 export function getProjectFolderColor(name: string): SemanticToken {
@@ -186,6 +217,24 @@ export function formatRelativeTime(timestamp: number): string {
   return `${Math.floor(diffHours / 24)}d`;
 }
 
+export function formatDayTimeHeader(timestamp: number): string {
+  if (!Number.isFinite(timestamp) || timestamp <= 0) return "";
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) return "";
+  const pad2 = (n: number): string => (n < 10 ? `0${n}` : String(n));
+  const timeStr = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+  const now = new Date();
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const targetStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const diffDays = Math.round((todayStart - targetStart) / 86_400_000);
+  if (diffDays === 0) return `Hoy a las ${timeStr}`;
+  if (diffDays === 1) return `Ayer a las ${timeStr}`;
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${pad2(date.getDate())}/${pad2(date.getMonth() + 1)} a las ${timeStr}`;
+  }
+  return `${pad2(date.getDate())}/${pad2(date.getMonth() + 1)}/${date.getFullYear()} a las ${timeStr}`;
+}
+
 export function formatElapsedTime(timestamp: number): string {
   const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
   if (diffSec < 60) return `${diffSec}s`;
@@ -321,6 +370,120 @@ export function mergePermissions(
     if (seen.has(perm.requestID)) continue;
     seen.add(perm.requestID);
     merged.push(perm);
+  }
+  return merged;
+}
+
+function parseFormOptionsList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const options: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry === "string") {
+      const trimmed = entry.trim();
+      if (trimmed) options.push(trimmed);
+    } else if (typeof entry === "object" && entry !== null) {
+      const label = (
+        getString(entry, "label") ??
+        getString(entry, "title") ??
+        getString(entry, "value") ??
+        getString(entry, "text") ??
+        ""
+      ).trim();
+      if (label) options.push(label);
+    }
+  }
+  return options.length > 0 ? options : undefined;
+}
+
+function parseSinglePendingForm(raw: unknown): PendingFormInfo | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const formID = (getString(raw, "formID") ?? getString(raw, "id") ?? "").trim();
+  if (!formID) return null;
+  const title = (
+    getString(raw, "title") ??
+    getString(raw, "label") ??
+    getString(raw, "name") ??
+    "Pregunta pendiente"
+  ).trim();
+
+  const fields = getArray(raw, "fields");
+  const firstField = fields && fields.length > 0 ? fields[0] : undefined;
+
+  const questionRaw =
+    getString(raw, "question") ??
+    getString(raw, "prompt") ??
+    getString(raw, "description") ??
+    getString(raw, "message") ??
+    getString(firstField, "label") ??
+    getString(firstField, "title") ??
+    getString(firstField, "question") ??
+    getString(firstField, "description");
+  const question = questionRaw?.trim();
+
+  const fieldKeyRaw =
+    getString(raw, "fieldKey") ??
+    getString(raw, "key") ??
+    getString(firstField, "key") ??
+    getString(firstField, "name") ??
+    getString(firstField, "id");
+  const fieldKey = fieldKeyRaw?.trim();
+
+  const options =
+    parseFormOptionsList(getProp(raw, "options")) ??
+    parseFormOptionsList(getProp(raw, "choices")) ??
+    parseFormOptionsList(getProp(firstField, "options")) ??
+    parseFormOptionsList(getProp(firstField, "choices"));
+
+  return {
+    formID,
+    title: title || "Pregunta pendiente",
+    ...(question ? { question } : {}),
+    ...(options ? { options } : {}),
+    ...(fieldKey ? { fieldKey } : {}),
+  };
+}
+
+export function extractPendingForms(payload: unknown): PendingFormInfo[] {
+  const candidates: unknown[] = [];
+  if (Array.isArray(payload)) {
+    for (const item of payload) candidates.push(item);
+  } else if (typeof payload === "object" && payload !== null) {
+    const single = getProp(payload, "pendingForm");
+    if (single !== undefined) candidates.push(single);
+    for (const key of ["pendingForms", "forms"]) {
+      const list = getArray(payload, key);
+      if (list) {
+        for (const item of list) candidates.push(item);
+      }
+    }
+  }
+
+  const found: PendingFormInfo[] = [];
+  const seen = new Set<string>();
+  for (const item of candidates) {
+    const parsed = parseSinglePendingForm(item);
+    if (!parsed || seen.has(parsed.formID)) continue;
+    seen.add(parsed.formID);
+    found.push(parsed);
+  }
+  return found;
+}
+
+export function mergePendingForms(
+  primary: PendingFormInfo[],
+  secondary: PendingFormInfo[],
+): PendingFormInfo[] {
+  const merged: PendingFormInfo[] = [];
+  const seen = new Set<string>();
+  for (const form of primary) {
+    if (seen.has(form.formID)) continue;
+    seen.add(form.formID);
+    merged.push(form);
+  }
+  for (const form of secondary) {
+    if (seen.has(form.formID)) continue;
+    seen.add(form.formID);
+    merged.push(form);
   }
   return merged;
 }
@@ -665,6 +828,8 @@ export function parseProjectSummary(raw: unknown): ProjectSummary | null {
   const coordinatorSessionID = getString(raw, "coordinatorSessionID") ?? "";
   const pinned = getBool(raw, "pinned") ?? false;
   const paused = getBool(raw, "paused") ?? false;
+  const icon = getString(raw, "icon");
+  const color = getString(raw, "color");
   const waitingCount = getNumber(raw, "waitingCount") ?? 0;
   const workingCount = getNumber(raw, "workingCount") ?? 0;
   const reviewCount = getNumber(raw, "reviewCount") ?? 0;
@@ -678,6 +843,8 @@ export function parseProjectSummary(raw: unknown): ProjectSummary | null {
     coordinatorSessionID,
     pinned,
     paused,
+    ...(icon !== undefined ? { icon } : {}),
+    ...(color !== undefined ? { color } : {}),
     waitingCount,
     workingCount,
     reviewCount,
@@ -1155,6 +1322,7 @@ export function emptyTimelineState(): ThreadTimelineState {
     todos: [],
     activeStep: null,
     pendingPermissions: [],
+    pendingForms: [],
     model: "",
     updatedAt: 0,
   };

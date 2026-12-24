@@ -194,6 +194,8 @@ export class ProjectStore {
   #cache: IndexedState | undefined = undefined;
   #cachedStamp: FileStamp | "enoent" | undefined = undefined;
   #cachedEpoch = -1;
+  readonly #pendingSoftThreads = new Map<string, ThreadRecord>();
+  #softFlushTimer: ReturnType<typeof setTimeout> | undefined = undefined;
 
   constructor(filePath: string = DEFAULT_STATE_PATH) {
     this.#filePath = filePath;
@@ -216,7 +218,84 @@ export class ProjectStore {
     this.#cachedEpoch = epoch;
   }
 
+  #applyPendingSoft(indexed: IndexedState): IndexedState {
+    if (this.#pendingSoftThreads.size === 0) return indexed;
+    const threads: Record<string, ThreadRecord> = { ...indexed.state.threads };
+    let changed = false;
+    for (const [threadID, thread] of this.#pendingSoftThreads) {
+      if (threads[threadID] !== thread) {
+        threads[threadID] = thread;
+        changed = true;
+      }
+    }
+    if (!changed) return indexed;
+    return buildIndexedState({ version: 1, projects: indexed.state.projects, threads });
+  }
+
+  #applySoftToCache(thread: ThreadRecord): void {
+    const cache = this.#cache;
+    if (cache === undefined) return;
+    const threads: Record<string, ThreadRecord> = { ...cache.state.threads, [thread.id]: thread };
+    this.#cache = buildIndexedState({
+      version: 1,
+      projects: cache.state.projects,
+      threads,
+    });
+  }
+
+  #scheduleSoftFlush(flushDelayMs: number): void {
+    if (this.#softFlushTimer !== undefined) {
+      clearTimeout(this.#softFlushTimer);
+      this.#softFlushTimer = undefined;
+    }
+    const delay =
+      Number.isFinite(flushDelayMs) && flushDelayMs >= 0 ? Math.floor(flushDelayMs) : 500;
+    const timer = setTimeout(() => {
+      this.#softFlushTimer = undefined;
+      void this.#flushPendingSoft().catch(() => undefined);
+    }, delay);
+    timer.unref?.();
+    this.#softFlushTimer = timer;
+  }
+
+  async #flushPendingSoft(): Promise<void> {
+    if (this.#softFlushTimer !== undefined) {
+      clearTimeout(this.#softFlushTimer);
+      this.#softFlushTimer = undefined;
+    }
+    if (this.#pendingSoftThreads.size === 0) return;
+
+    const pending = new Map(this.#pendingSoftThreads);
+    this.#pendingSoftThreads.clear();
+    try {
+      await this.#mutateDurable(
+        (draft) => {
+          let changed = false;
+          for (const [threadID, thread] of pending) {
+            if (draft.threads[threadID] === undefined) continue;
+            draft.threads[threadID] = thread;
+            changed = true;
+          }
+          return changed;
+        },
+        (changed) => changed,
+      );
+    } catch (error) {
+      for (const [threadID, thread] of pending) {
+        if (!this.#pendingSoftThreads.has(threadID)) {
+          this.#pendingSoftThreads.set(threadID, thread);
+        }
+      }
+      throw error;
+    }
+  }
+
   async #readState(): Promise<IndexedState> {
+    const indexed = await this.#readBaseState();
+    return this.#applyPendingSoft(indexed);
+  }
+
+  async #readBaseState(): Promise<IndexedState> {
     const currentEpoch = writeEpochByPath.get(this.#chainKey) ?? 0;
     let statBefore: FileStamp;
     try {
@@ -349,8 +428,16 @@ export class ProjectStore {
   }
 
   async #mutate<T>(fn: (state: StoreFile) => T, shouldWrite?: (result: T) => boolean): Promise<T> {
+    await this.#flushPendingSoft();
+    return this.#mutateDurable(fn, shouldWrite);
+  }
+
+  async #mutateDurable<T>(
+    fn: (state: StoreFile) => T,
+    shouldWrite?: (result: T) => boolean,
+  ): Promise<T> {
     const run = async (): Promise<T> => {
-      const currentIndexed = await this.#readState();
+      const currentIndexed = await this.#readBaseState();
       const current = currentIndexed.state;
       const draft: StoreFile = {
         version: 1,
@@ -527,6 +614,29 @@ export class ProjectStore {
     );
   }
 
+  async mutateThreadSoft(
+    threadID: string,
+    updater: (thread: ThreadRecord) => ThreadRecord | undefined,
+    flushDelayMs: number = 500,
+  ): Promise<ThreadRecord | undefined> {
+    const indexed = await this.#readState();
+    const current = indexed.state.threads[threadID];
+    if (!current) return undefined;
+    const next = updater(stripUndefinedJson(current));
+    if (!next) return undefined;
+    const clean = stripUndefinedJson(next);
+    this.#pendingSoftThreads.set(threadID, clean);
+    this.#applySoftToCache(clean);
+    this.#scheduleSoftFlush(flushDelayMs);
+    return clean;
+  }
+
+  async flush(): Promise<void> {
+    await this.#flushPendingSoft();
+    const chain = writeChainsByPath.get(this.#chainKey);
+    if (chain !== undefined) await chain;
+  }
+
   async deleteThreads(threadIDs: readonly string[]): Promise<number> {
     if (threadIDs.length === 0) return 0;
     const idSet = new Set(threadIDs);
@@ -575,6 +685,8 @@ export class ProjectStore {
         coordinatorSessionID: project.coordinatorSessionID,
         pinned: project.pinned,
         paused: project.paused,
+        ...(project.icon !== undefined ? { icon: project.icon } : {}),
+        ...(project.color !== undefined ? { color: project.color } : {}),
         waitingCount,
         workingCount,
         reviewCount,

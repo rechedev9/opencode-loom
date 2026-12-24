@@ -2,6 +2,23 @@
 
 All notable changes to `opencode-loom` are documented in this file.
 
+## [0.9.0] - 2026-12-24
+
+### Added
+- **Incremental `rpc.projects.updated` patches:** emitted project updates now include the updated `thread` (sanitized to strict JSON) alongside `projectID` / `threadID` / `reason`, so the Rune GUI applies thread patches in place and recomputes local summaries instead of refetching the full project snapshot on every change.
+- **Pending forms (`pendingForms`) end to end:** `getThreadTimeline` enriches pending session forms with `fieldKey`, `question`, and `options` from the first field (inline form fields when present, otherwise a `ctx.session.form.get` lookup with safe fallback), and the Hilos list and thread detail render actionable form cards whose answers are submitted through `replyForm` (with busy deduplication and timeline cache cleanup).
+- **Per-project icon & color:** projects persist optional `icon` and `color`; `createProject`, `updateProject`, and `listSummaries` return them, and pickers in New Project / Project Settings drive the sidebar, project header, and home cards.
+- **Hilos filter & sort toolbar:** filter threads by `Todos / Esperando / Trabajando / Con PR / Colisiones` and sort by `Recientes / Prioridad / Más antiguos`, with active-filter chips and a clear-filter empty state.
+- **Home screen projects grid:** a `home.main` slot renders pinned (or all) projects as cards with icon/color, working/waiting counts, goal, and quick creation.
+- **Project usage chart:** Project Settings adds a horizontal `ui.chart` bar chart of tokens per thread with a `fast` / `standard` / `heavy` tier summary.
+- **Hover-revealed actions (`revealOnHover`):** quick row actions (copy assistant response, stop working thread, quick resolve/reopen) are hidden until hover to keep the Hilos list and timeline uncluttered.
+- **Batched Coordinator reports:** `ThreadNotificationBatcher` coalesces thread notifications per project within a configurable `notificationBatchWindowMs` window (2500ms in production, explicitly disabled for deterministic tests with an injected clock), flushes immediately at `maxBatchSize`, redacts secrets in batched messages, and lets `waiting_on_you` and urgent error reports bypass batching immediately.
+
+### Changed
+- **Coalesced NTFS-friendly store writes:** `ProjectStore.mutateThreadSoft` updates the O(1) in-memory cache and indices immediately while deferring the disk write; `flush()` forces pending writes, timers coalesce bursts, and durable mutations serialize and flush any pending soft edits first so no update is lost. Plugin cleanup disposes the notification batcher and awaits `store.flush()` so trailing soft edits are persisted on shutdown.
+- **Strict JSON everywhere:** appearance fields, timeline `pendingForms`, `replyForm` responses, and incremental `thread` patches stay strict-JSON clean (validated with `assertStrictJsonValue` in tests).
+- **Forms & docs:** added pure `src/forms.ts` helpers (`normalizeOptionalText`, `extractFormOptions`, `buildPendingFormInfo`), `src/v09.test.ts` (8 tests; **108 tests** total), bumped `package.json` to `0.9.0` to match `gui/plugin.toml`, and documented v0.9.0 in `README.md`, `CHANGELOG.md`, and `docs/architecture.md`.
+
 ## [0.8.0] - 2026-12-24
 
 ### Added

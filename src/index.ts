@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { Plugin } from "@opencode/plugin";
 import { hasDependencyCycle } from "./fsm.ts";
+import { normalizeOptionalText } from "./forms.ts";
 import {
   buildCoordinatorContextBlock, buildWorkerContextBlock,
   COORDINATOR_AGENT_ID, COORDINATOR_SYSTEM_PROMPT, WORKER_AGENT_ID, WORKER_SYSTEM_PROMPT,
@@ -24,6 +25,7 @@ import {
   buildActiveStep as buildActiveStepImpl, extractSessionTokenUsage,
   extractTimelineAndTodos as extractTimelineAndTodosImpl,
 } from "./server-timeline.ts";
+import { ThreadNotificationBatcher } from "./server-usage.ts";
 import { ProjectStore } from "./store.ts";
 import { registerProjectTools, type CleanupThreadsParams, type SpawnThreadParams } from "./tools.ts";
 import type {
@@ -42,6 +44,8 @@ const PR_WATCHER_INTERVAL_MS = 90 * 1000;
 const SNOOZE_CHECK_INTERVAL_MS = 30 * 1000;
 const MAX_TOUCHED_FILES = 60;
 const DEFAULT_RATE_LIMIT_DELAY_MS = 60 * 1000;
+const DEFAULT_NOTIFICATION_BATCH_WINDOW_MS = 2500;
+const URGENT_NOTIFICATION_PATTERN = /colisi|error|fall|failed|excepci|bloque|⚠/i;
 const RATE_LIMIT_MESSAGE_PATTERN = /rate[\s_-]*limit|too many requests|quota|\b429\b/i;
 
 type TrackedEventType =
@@ -93,6 +97,7 @@ export interface ProjectsPluginOptions {
   readonly snoozeCheckIntervalMs?: number;
   readonly prWatcherIntervalMs?: number;
   readonly autoResolveIntervalMs?: number;
+  readonly notificationBatchWindowMs?: number;
 }
 
 export interface ExtractedTimelineResult {
@@ -271,6 +276,9 @@ export async function setupProjectsPlugin(
   const snoozeCheckIntervalMs = options?.snoozeCheckIntervalMs ?? SNOOZE_CHECK_INTERVAL_MS;
   const prWatcherIntervalMs = options?.prWatcherIntervalMs ?? PR_WATCHER_INTERVAL_MS;
   const autoResolveIntervalMs = options?.autoResolveIntervalMs ?? AUTO_RESOLVE_INTERVAL_MS;
+  const notificationBatchWindowMs =
+    options?.notificationBatchWindowMs ??
+    (options === undefined || options.now !== undefined ? 0 : DEFAULT_NOTIFICATION_BATCH_WINDOW_MS);
   const disposables: Array<() => Promise<void> | void> = [];
   const controller = new AbortController();
   disposables.push(() => controller.abort());
@@ -341,6 +349,47 @@ export async function setupProjectsPlugin(
     await clearLegacyContextEntryOnce(thread.sessionID);
   };
 
+  const notificationBatcher =
+    notificationBatchWindowMs > 0
+      ? new ThreadNotificationBatcher({
+          windowMs: notificationBatchWindowMs,
+          now: nowMs,
+          onFlush: async (batch) => {
+            const single = batch.items.length === 1 ? batch.items[0] : undefined;
+            try {
+              await ctx.session.synthetic({
+                sessionID: batch.coordinatorSessionID,
+                description: batch.description,
+                text: batch.text,
+                metadata: {
+                  source: "opencode-projects",
+                  kind: "thread_report",
+                  projectID: batch.projectID,
+                  ...(single !== undefined
+                    ? { threadID: single.threadID, status: single.status }
+                    : {}),
+                  threadIDs: batch.items.map((item) => item.threadID),
+                  batchSize: batch.items.length,
+                },
+                delivery: "queue",
+                resume: true,
+              });
+            } catch {
+              /* Ignore coordinator notification failures. */
+            }
+          },
+        })
+      : undefined;
+
+  const markThreadNotified = async (threadID: string): Promise<void> => {
+    const notifiedAt = nowMs();
+    notifiedInCurrentTurn.add(threadID);
+    await store.mutateThread(threadID, (current) => ({ ...current, lastNotifiedAt: notifiedAt }));
+  };
+
+  const isImmediateNotification = (thread: ThreadRecord, headline: string): boolean =>
+    thread.status === "waiting_on_you" || URGENT_NOTIFICATION_PATTERN.test(headline);
+
   const notifyCoordinator = async (
     project: ProjectRecord,
     thread: ThreadRecord,
@@ -351,6 +400,22 @@ export async function setupProjectsPlugin(
     if (project.paused || thread.status === "resolved") return false;
     if (notifyOptions?.deduplicate && wasNotifiedInCurrentTurn(thread)) return false;
     if (!notifyCooldownGuard.checkAndRecord(thread.id, thread.status, nowMs()).allowed) return false;
+
+    if (notificationBatcher !== undefined && !isImmediateNotification(thread, headline)) {
+      notificationBatcher.enqueue({
+        projectID: project.id,
+        coordinatorSessionID: project.coordinatorSessionID,
+        threadID: thread.id,
+        threadTitle: thread.title,
+        status: thread.status,
+        headline,
+        ...(details !== undefined ? { details } : {}),
+        ...(thread.branch ? { branch: thread.branch } : {}),
+        ...(thread.prUrl ? { prUrl: thread.prUrl } : {}),
+      });
+      await markThreadNotified(thread.id);
+      return true;
+    }
 
     const lines = [`↩ Thread update: "${thread.title}" (${thread.id})`, `Status: ${thread.status}`, redactSensitiveText(headline)];
     if (thread.branch) lines.push(`Branch: ${thread.branch}`);
@@ -369,16 +434,25 @@ export async function setupProjectsPlugin(
         delivery: "queue",
         resume: true,
       });
-      const notifiedAt = nowMs();
-      notifiedInCurrentTurn.add(thread.id);
-      await store.mutateThread(thread.id, (current) => ({ ...current, lastNotifiedAt: notifiedAt }));
+      await markThreadNotified(thread.id);
       return true;
     } catch { return false; }
   };
 
-  const emitChange = async (projectID: string, reason: string, threadID?: string): Promise<void> => {
+  const emitChange = async (
+    projectID: string,
+    reason: string,
+    threadID?: string,
+    threadPatch?: ThreadRecord | Record<string, unknown>,
+  ): Promise<void> => {
     if (!rpcReg) return;
-    await rpcReg.events.emit("updated", stripUndefinedJson(threadID ? { projectID, threadID, reason } : { projectID, reason }));
+    const payload: Record<string, unknown> = threadID
+      ? { projectID, threadID, reason }
+      : { projectID, reason };
+    if (threadPatch !== undefined) {
+      payload.thread = threadPatch;
+    }
+    await rpcReg.events.emit("updated", stripUndefinedJson(payload));
   };
 
   const clearCollisionsWithThread = async (projectID: string, finishedThreadIDs: readonly string[]): Promise<void> => {
@@ -395,13 +469,15 @@ export async function setupProjectsPlugin(
         const remaining = existing.filter((item) => !finishedSet.has(item.otherThreadID));
         return remaining.length === existing.length ? undefined : { ...current, collisions: remaining.length > 0 ? remaining : undefined, updatedAt: nowMs() };
       });
-      if (updated) { clearedAny = true; await emitChange(projectID, "collisions_cleared", updated.id); }
+      if (updated) { clearedAny = true; await emitChange(projectID, "collisions_cleared", updated.id, updated); }
     }
     if (clearedAny) await syncCoordinatorContext(projectID);
   };
 
-  const createProject = async (input: { name: string; goal?: string; directory?: string; instructions?: string; pinned?: boolean }) => {
+  const createProject = async (input: { name: string; goal?: string; directory?: string; instructions?: string; pinned?: boolean; icon?: string; color?: string }) => {
     const directory = input.directory?.trim() || ctx.location.directory;
+    const icon = normalizeOptionalText(input.icon);
+    const color = normalizeOptionalText(input.color);
     const coordinator = await ctx.session.create({
       title: input.name.trim(),
       agent: COORDINATOR_AGENT_ID,
@@ -413,6 +489,8 @@ export async function setupProjectsPlugin(
       id: makeId("proj"), name: input.name.trim(), goal: input.goal?.trim() ?? "", directory,
       coordinatorSessionID: coordinator.id, instructions: input.instructions?.trim() ?? "",
       pinned: input.pinned ?? true, paused: false,
+      ...(icon !== undefined ? { icon } : {}),
+      ...(color !== undefined ? { color } : {}),
       contextItems: [{ id: makeId("ctx"), kind: "repo", label: shortPath(directory), target: directory, addedAt: now }],
       memory: [], artifacts: [], createdAt: now, updatedAt: now,
     };
@@ -550,10 +628,10 @@ export async function setupProjectsPlugin(
           const activeThread = await promptWithSessionRecovery(claimed.thread, initialPrompt, claimed.project);
           changedAny = true;
           startedAll.push(activeThread);
-          await emitChange(claimed.project.id, "thread_dequeued", activeThread.id);
+          await emitChange(claimed.project.id, "thread_dequeued", activeThread.id, activeThread);
         } catch {
           const failed = await markThreadWaitingError(claimed.thread.id, "Error al iniciar el hilo en cola", "Error al iniciar tarea");
-          if (failed) { changedAny = true; await emitChange(claimed.project.id, "thread_failed", failed.id); }
+          if (failed) { changedAny = true; await emitChange(claimed.project.id, "thread_failed", failed.id, failed); }
         }
       }
       if (changedAny) await syncCoordinatorContext(projectID);
@@ -576,7 +654,7 @@ export async function setupProjectsPlugin(
   ): Promise<void> => {
     await clearCollisionsWithThread(thread.projectID, [thread.id]);
     await syncCoordinatorContext(thread.projectID);
-    await emitChange(thread.projectID, reason, thread.id);
+    await emitChange(thread.projectID, reason, thread.id, thread);
     if (notify?.project) {
       await notifyCoordinator(notify.project, thread, notify.headline, notify.details, notify.deduplicate ? { deduplicate: true } : undefined);
     }
@@ -652,7 +730,7 @@ export async function setupProjectsPlugin(
     if (!scheduled) return undefined;
     if (scheduled.kind === "queued") {
       await syncCoordinatorContext(scheduled.project.id);
-      await emitChange(scheduled.project.id, "thread_queued", scheduled.thread.id);
+      await emitChange(scheduled.project.id, "thread_queued", scheduled.thread.id, scheduled.thread);
       return scheduled.thread;
     }
 
@@ -667,12 +745,12 @@ export async function setupProjectsPlugin(
       if (failed) {
         activeThread = failed;
         await syncCoordinatorContext(scheduled.project.id);
-        await emitChange(scheduled.project.id, "thread_failed", failed.id);
+        await emitChange(scheduled.project.id, "thread_failed", failed.id, failed);
         await drainProjectQueue(scheduled.project.id);
       }
       return activeThread;
     }
-    await emitChange(scheduled.project.id, "thread_spawned", activeThread.id);
+    await emitChange(scheduled.project.id, "thread_spawned", activeThread.id, activeThread);
     return activeThread;
   };
 
@@ -688,13 +766,13 @@ export async function setupProjectsPlugin(
     try {
       const activeThread = await promptWithSessionRecovery(updated, message);
       await syncCoordinatorContext(activeThread.projectID);
-      await emitChange(activeThread.projectID, "thread_messaged", activeThread.id);
+      await emitChange(activeThread.projectID, "thread_messaged", activeThread.id, activeThread);
       return activeThread;
     } catch (error) {
       const failed = await markThreadWaitingError(updated.id, "Error al enviar mensaje al hilo", "Error al entregar mensaje");
       if (failed) {
         await syncCoordinatorContext(failed.projectID);
-        await emitChange(failed.projectID, "thread_failed", failed.id);
+        await emitChange(failed.projectID, "thread_failed", failed.id, failed);
         await drainProjectQueue(failed.projectID);
       }
       throw error;
@@ -790,7 +868,7 @@ export async function setupProjectsPlugin(
     });
     if (!updated) return undefined;
     await syncCoordinatorContext(updated.projectID);
-    await emitChange(updated.projectID, "thread_unsnoozed", updated.id);
+    await emitChange(updated.projectID, "thread_unsnoozed", updated.id, updated);
     await drainProjectQueue(updated.projectID);
     return updated;
   };
@@ -916,7 +994,8 @@ export async function setupProjectsPlugin(
 
     if (updatedThreads.length > 0) {
       await syncCoordinatorContext(project.id);
-      await emitChange(project.id, "pr_status_refreshed", updatedThreads.length === 1 ? updatedThreads[0]?.id : undefined);
+      const singleThread = updatedThreads.length === 1 ? updatedThreads[0] : undefined;
+      await emitChange(project.id, "pr_status_refreshed", singleThread?.id, singleThread);
       for (const notice of notifications) await notifyCoordinator(project, notice.thread, notice.headline);
       await drainProjectQueue(project.id);
     }
@@ -1028,7 +1107,9 @@ export async function setupProjectsPlugin(
     if (!normalizedPath && !nextSubtitle) return;
 
     const hadCollisionsBefore = (found.collisions?.length ?? 0) > 0;
-    const updated = await store.mutateThread(found.id, (current) => {
+    const needsStatusChange = found.status !== "working" && found.status !== "waiting_on_you";
+    const useDurableMutation = collisionWarning !== undefined || needsStatusChange;
+    const updater = (current: ThreadRecord): ThreadRecord | undefined => {
       let nextTouched = current.touchedFiles;
       let touchedChanged = false;
       if (normalizedPath) {
@@ -1057,10 +1138,13 @@ export async function setupProjectsPlugin(
         rateLimitedUntil: undefined,
         updatedAt: nowMs(),
       };
-    });
+    };
+    const updated = useDurableMutation
+      ? await store.mutateThread(found.id, updater)
+      : await store.mutateThreadSoft(found.id, updater);
     if (!updated) return;
     stepStartedAtByThread.set(updated.id, updated.updatedAt);
-    await emitChange(updated.projectID, collisionWarning ? "thread_file_collision" : "thread_activity", updated.id);
+    await emitChange(updated.projectID, collisionWarning ? "thread_file_collision" : "thread_activity", updated.id, updated);
     if (collisionWarning && !hadCollisionsBefore) {
       const project = await store.getProject(updated.projectID);
       if (project) {
@@ -1110,7 +1194,7 @@ export async function setupProjectsPlugin(
         current.status !== "working" ? undefined : { ...current, rateLimitedUntil, subtitle: "Esperando reset de cuota (429)", updatedAt: now },
       );
       if (!updated) return;
-      await emitChange(updated.projectID, "thread_rate_limited", updated.id);
+      await emitChange(updated.projectID, "thread_rate_limited", updated.id, updated);
       if (rateLimitedUntil > now) await drainProjectQueue(updated.projectID);
     });
     disposables.push(() => retryHookReg.dispose());
@@ -1129,7 +1213,7 @@ export async function setupProjectsPlugin(
     );
     if (!updated) return;
     await syncCoordinatorContext(updated.projectID);
-    await emitChange(updated.projectID, "thread_pr_detected", updated.id);
+    await emitChange(updated.projectID, "thread_pr_detected", updated.id, updated);
   });
   disposables.push(() => toolAfterReg.dispose());
 
@@ -1161,7 +1245,7 @@ export async function setupProjectsPlugin(
           ? undefined
           : { ...current, status: "working", waitingReason: undefined, rateLimitedUntil: undefined, updatedAt: now },
       );
-      if (updated) await emitChange(updated.projectID, "thread_started", updated.id);
+      if (updated) await emitChange(updated.projectID, "thread_started", updated.id, updated);
       return;
     }
 
@@ -1172,7 +1256,7 @@ export async function setupProjectsPlugin(
       }));
       if (!updated) return;
       await syncCoordinatorContext(updated.projectID);
-      await emitChange(updated.projectID, "thread_waiting", updated.id);
+      await emitChange(updated.projectID, "thread_waiting", updated.id, updated);
       const project = await store.getProject(updated.projectID);
       if (project) await notifyCoordinator(project, updated, reason);
       return;
@@ -1185,7 +1269,7 @@ export async function setupProjectsPlugin(
           ? undefined
           : { ...current, status: "working", waitingReason: undefined, subtitle: "Continuando trabajo", updatedAt: now },
       );
-      if (updated) { markTurnStarted(updated.id, now); await emitChange(updated.projectID, "thread_resumed", updated.id); }
+      if (updated) { markTurnStarted(updated.id, now); await emitChange(updated.projectID, "thread_resumed", updated.id, updated); }
       return;
     }
 
@@ -1216,7 +1300,7 @@ export async function setupProjectsPlugin(
             markTurnStarted(escalated.id, now);
             await syncWorkerContext(project, escalated);
             await syncCoordinatorContext(project.id);
-            await emitChange(project.id, "thread_escalated", escalated.id);
+            await emitChange(project.id, "thread_escalated", escalated.id, escalated);
             await ctx.session.prompt({
               sessionID: escalated.sessionID,
               text: `La ejecución anterior falló y el hilo ha sido escalado automáticamente al tier "${nextConfig.tier}" (${canonicalModel ?? nextConfig.tier}). Reintenta completar el objetivo:\n\n${escalated.goal}`,
@@ -1278,7 +1362,7 @@ export async function setupProjectsPlugin(
               if (!retried) return;
               recordedAttempts = retried.verifyAttempts ?? attempts + 1;
               markTurnStarted(retried.id, now);
-              await emitChange(project.id, "thread_verify_failed", retried.id);
+              await emitChange(project.id, "thread_verify_failed", retried.id, retried);
               const retryText = `El comando de verificación \`${verifyCommand}\` falló (intento ${attempts + 1}/2). Corrige los errores antes de finalizar:\n\n\`\`\`\n${result.output}\n\`\`\``;
               try { await promptWithSessionRecovery(retried, retryText, latestProject ?? project); return; } catch { /* fall through */ }
             }
@@ -1375,7 +1459,7 @@ export async function setupProjectsPlugin(
           );
           if (!woken) continue;
           await syncCoordinatorContext(project.id);
-          await emitChange(project.id, "thread_snooze_woken", woken.id);
+          await emitChange(project.id, "thread_snooze_woken", woken.id, woken);
           await notifyCoordinator(project, woken, reason);
         }
       });
@@ -1404,7 +1488,7 @@ export async function setupProjectsPlugin(
         );
         if (updated && updated.status !== "working") {
           changedAny = true;
-          await emitChange(project.id, "thread_reconciled", updated.id);
+          await emitChange(project.id, "thread_reconciled", updated.id, updated);
         }
       }
       if (changedAny) await syncCoordinatorContext(project.id);
@@ -1424,14 +1508,18 @@ export async function setupProjectsPlugin(
   scheduleInterval(wakeExpiredSnoozedThreads, snoozeCheckIntervalMs);
 
   return async () => {
+    if (notificationBatcher !== undefined) await notificationBatcher.dispose();
     for (const dispose of disposables.reverse()) await dispose();
     if (backgroundTasks.size > 0) await Promise.allSettled([...backgroundTasks]);
+    try { await store.flush(); } catch { /* Ignore trailing soft flush errors on shutdown. */ }
   };
 }
 
 export default Plugin.define({
   id: "opencode-projects",
   setup(ctx) {
-    return setupProjectsPlugin(ctx);
+    return setupProjectsPlugin(ctx, new ProjectStore(), {
+      notificationBatchWindowMs: DEFAULT_NOTIFICATION_BATCH_WINDOW_MS,
+    });
   },
 });

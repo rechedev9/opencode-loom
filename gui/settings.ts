@@ -7,7 +7,57 @@ import {
   formatCost,
   formatTokens,
 } from "./helpers";
-import type { ProjectsApp } from "./types";
+import { renderProjectAppearancePicker } from "./sidebar";
+import type { ProjectSnapshot, ProjectUsageSummary, ProjectsApp } from "./types";
+
+function shortenChartLabel(label: string, maxLen = 18): string {
+  const trimmed = label.trim();
+  if (trimmed.length <= maxLen) return trimmed;
+  return `${trimmed.slice(0, maxLen - 1)}…`;
+}
+
+function buildUsageChartData(
+  usage: ProjectUsageSummary,
+  snap: ProjectSnapshot,
+): { labels: string[]; values: number[]; tierSummary: string } {
+  const tierByThreadId = new Map<string, string>();
+  for (const thread of snap.threads) {
+    if (thread.tier) tierByThreadId.set(thread.id, thread.tier);
+  }
+
+  const labels: string[] = [];
+  const values: number[] = [];
+  const tokensByTier: Record<string, number> = { fast: 0, standard: 0, heavy: 0 };
+
+  if (usage.coordinatorTokens > 0) {
+    labels.push("Coordinador");
+    values.push(Math.max(0, Math.round(usage.coordinatorTokens)));
+  }
+
+  const sortedThreads = [...usage.threads].sort((a, b) => b.totalTokens - a.totalTokens);
+  for (const entry of sortedThreads) {
+    const tier = tierByThreadId.get(entry.threadID);
+    if (tier && (tier === "fast" || tier === "standard" || tier === "heavy")) {
+      tokensByTier[tier] = (tokensByTier[tier] ?? 0) + Math.max(0, Math.round(entry.totalTokens));
+    }
+  }
+
+  const topThreads = sortedThreads.slice(0, 10);
+  for (const entry of topThreads) {
+    const tier = tierByThreadId.get(entry.threadID);
+    const shortName = shortenChartLabel(entry.title, tier ? 13 : 18);
+    const tierTag = tier === "fast" ? "F" : tier === "standard" ? "S" : tier === "heavy" ? "H" : "";
+    labels.push(tierTag ? `${shortName} (${tierTag})` : shortName);
+    values.push(Math.max(0, Math.round(entry.totalTokens)));
+  }
+
+  const tierParts: string[] = [];
+  if ((tokensByTier.fast ?? 0) > 0) tierParts.push(`fast: ${formatTokens(tokensByTier.fast ?? 0)}`);
+  if ((tokensByTier.standard ?? 0) > 0) tierParts.push(`standard: ${formatTokens(tokensByTier.standard ?? 0)}`);
+  if ((tokensByTier.heavy ?? 0) > 0) tierParts.push(`heavy: ${formatTokens(tokensByTier.heavy ?? 0)}`);
+
+  return { labels, values, tierSummary: tierParts.join(" · ") };
+}
 
 export interface ProjectSettingsOptions {
   maxConcurrentEditor?: Editor;
@@ -16,6 +66,10 @@ export interface ProjectSettingsOptions {
   setAutoFixCi?: (value: boolean) => void;
   getAutoEscalateTier?: () => boolean;
   setAutoEscalateTier?: (value: boolean) => void;
+  getProjectIcon?: () => string;
+  setProjectIcon?: (value: string) => void;
+  getProjectColor?: () => string;
+  setProjectColor?: (value: string) => void;
 }
 
 export function registerProjectSettingsDialog(
@@ -30,6 +84,10 @@ export function registerProjectSettingsDialog(
   const setAutoFixCi = options?.setAutoFixCi;
   const getAutoEscalateTier = options?.getAutoEscalateTier;
   const setAutoEscalateTier = options?.setAutoEscalateTier;
+  const getProjectIcon = options?.getProjectIcon;
+  const setProjectIcon = options?.setProjectIcon;
+  const getProjectColor = options?.getProjectColor;
+  const setProjectColor = options?.setProjectColor;
   const {
     settingsNameEditor,
     settingsGoalEditor,
@@ -59,10 +117,12 @@ export function registerProjectSettingsDialog(
       const verifyCommandVer = verifyCommandEditor ? verifyCommandEditor.Version() : 0;
       const autoFixCi = getAutoFixCi ? getAutoFixCi() : false;
       const autoEscalateTier = getAutoEscalateTier ? getAutoEscalateTier() : false;
+      const settingsIcon = getProjectIcon ? getProjectIcon() : "folder";
+      const settingsColor = getProjectColor ? getProjectColor() : "";
 
       return view.Memo(
         "project-settings-dialog",
-        `${app.changed.Version()}:${settingsProjectId ?? ""}:${app.isSavingSettings()}:${app.isAddingMemory()}:${app.getMemoryBusyKey() ?? ""}:${app.getSettingsPinned()}:${app.getSettingsPaused()}:${app.getSettingsCrossProject()}:${autoFixCi}:${autoEscalateTier}:${usageKey}:${settingsNameEditor.Version()}:${settingsGoalEditor.Version()}:${settingsInstructionsEditor.Version()}:${settingsCoordinatorModelEditor.Version()}:${settingsThreadModelEditor.Version()}:${settingsTierFastEditor.Version()}:${settingsTierStandardEditor.Version()}:${settingsTierHeavyEditor.Version()}:${maxConcurrentVer}:${verifyCommandVer}:${memoryKeyEditor.Version()}:${memoryContentEditor.Version()}`,
+        `${app.changed.Version()}:${settingsProjectId ?? ""}:${app.isSavingSettings()}:${app.isAddingMemory()}:${app.getMemoryBusyKey() ?? ""}:${app.getSettingsPinned()}:${app.getSettingsPaused()}:${app.getSettingsCrossProject()}:${autoFixCi}:${autoEscalateTier}:${settingsIcon}:${settingsColor}:${usageKey}:${settingsNameEditor.Version()}:${settingsGoalEditor.Version()}:${settingsInstructionsEditor.Version()}:${settingsCoordinatorModelEditor.Version()}:${settingsThreadModelEditor.Version()}:${settingsTierFastEditor.Version()}:${settingsTierStandardEditor.Version()}:${settingsTierHeavyEditor.Version()}:${maxConcurrentVer}:${verifyCommandVer}:${memoryKeyEditor.Version()}:${memoryContentEditor.Version()}`,
         () => {
           const snap = settingsProjectId
             ? app.snapshotsByProject.get(settingsProjectId)
@@ -121,6 +181,19 @@ export function registerProjectSettingsDialog(
                       placeholder: "Nombre del proyecto",
                     }),
                   ]),
+                  ...(getProjectIcon && setProjectIcon && getProjectColor && setProjectColor
+                    ? [
+                        renderProjectAppearancePicker(view, {
+                          keyPrefix: "settings-project",
+                          selectedIcon: settingsIcon,
+                          selectedColor: settingsColor,
+                          projectName: settingsNameEditor.Text().trim() || snap.project.name,
+                          onSelectIcon: (icon) => setProjectIcon(icon),
+                          onSelectColor: (color) =>
+                            setProjectColor(settingsColor === color ? "" : color),
+                        }),
+                      ]
+                    : []),
                   ui.col({ w: "full", gap: 4 }, [
                     ui.text("Objetivo", LABEL_FIELD),
                     ui.field({
@@ -450,6 +523,46 @@ export function registerProjectSettingsDialog(
                               : []),
                             ...(usageState.usage.threads.length > 0
                               ? [
+                                  (() => {
+                                    const chartData = buildUsageChartData(usageState.usage, snap);
+                                    return ui.frame(
+                                      {
+                                        direction: "col",
+                                        w: "full",
+                                        px: 10,
+                                        py: 8,
+                                        gap: 6,
+                                        radius: 6,
+                                        fill: "surface-1",
+                                        border: "border-weak",
+                                        borderWidth: 1,
+                                      },
+                                      [
+                                        ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
+                                          ui.text("Tokens por hilo", TEXT_FAINT),
+                                          ...(chartData.tierSummary
+                                            ? [ui.text(chartData.tierSummary, TEXT_FAINT)]
+                                            : []),
+                                        ]),
+                                        ui.chart({
+                                          key: "settings-usage-chart",
+                                          w: "full",
+                                          label: "Reparto de tokens por hilo",
+                                          kind: "bar",
+                                          labels: chartData.labels,
+                                          series: [
+                                            {
+                                              name: "Tokens",
+                                              values: chartData.values,
+                                              color: "accent",
+                                            },
+                                          ],
+                                          horizontal: true,
+                                          height: Math.min(220, Math.max(96, chartData.labels.length * 26 + 24)),
+                                        }),
+                                      ],
+                                    );
+                                  })(),
                                   ui.col({ w: "full", gap: 4 }, [
                                     ui.text("Desglose por hilo", TEXT_FAINT),
                                     ...usageState.usage.threads.map((entry) =>

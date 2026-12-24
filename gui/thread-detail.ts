@@ -3,8 +3,10 @@ import {
   LABEL_MUTED,
   TEXT_HINT,
   emptyTimelineState,
+  extractPendingForms,
   extractPendingPermissions,
   formatCountdown,
+  formatDayTimeHeader,
   formatElapsedTime,
   formatModelRef,
   formatPrBadgeText,
@@ -15,12 +17,14 @@ import {
   getPrPillFill,
   getPrStatusColor,
   getPrStatusTone,
+  mergePendingForms,
   mergePermissions,
   renderEmptyState,
   statusIcon,
 } from "./helpers";
 import type {
   FileCollisionWarning,
+  PendingFormInfo,
   PendingPermission,
   ProjectSnapshot,
   ProjectsApp,
@@ -230,8 +234,101 @@ export function renderPermissionCard(
   );
 }
 
+const FORM_OPTION_LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+
+export function renderFormCard(
+  view: View,
+  app: ProjectsApp,
+  threadID: string,
+  form: PendingFormInfo,
+  sessionId: string,
+  compact: boolean,
+  callbacks?: ThreadViewActions,
+): UiNode {
+  const { Server } = app.services;
+  const onReplyForm = callbacks?.onReplyForm ?? app.onReplyForm;
+  const options = form.options ?? [];
+  const fieldKey = form.fieldKey ?? "answer";
+
+  const sendOption = (optionValue: string): void => {
+    const answer: Record<string, unknown> = { [fieldKey]: optionValue };
+    if (onReplyForm) {
+      onReplyForm(threadID, form.formID, answer, sessionId);
+    } else {
+      task.spawn(async () => {
+        await Server.RpcAsync("projects", "replyForm", {
+          threadID,
+          formID: form.formID,
+          answer,
+        });
+        app.refreshAll(sessionId);
+      });
+    }
+  };
+
+  return ui.frame(
+    {
+      key: `form-${threadID}-${form.formID}`,
+      direction: "col",
+      w: "full",
+      px: compact ? 8 : 10,
+      py: compact ? 6 : 8,
+      gap: 6,
+      radius: 6,
+      fill: "status-warning-bg",
+      border: "border-weak",
+      borderWidth: 1,
+    },
+    [
+      ui.row({ w: "full", align: "center", gap: 6 }, [
+        ui.icon("comment", { size: 12, tone: "warning", shrink: false }),
+        ui.text(form.title, {
+          size: 11,
+          weight: "semibold",
+          color: "text-strong",
+          noWrap: true,
+          truncate: true,
+          grow: 1,
+          shrink: true,
+          minW: 0,
+        }),
+      ]),
+      ...(form.question && form.question !== form.title
+        ? [
+            ui.text(form.question, {
+              size: 11,
+              color: "text-base",
+              wrap: true,
+              maxLines: compact ? 2 : 4,
+            }),
+          ]
+        : []),
+      ...(options.length > 0
+        ? [
+            ui.row({ w: "full", align: "center", gap: 5, wrap: true }, [
+              ...options.map((option, idx) => {
+                const letter =
+                  idx < FORM_OPTION_LETTERS.length
+                    ? FORM_OPTION_LETTERS.charAt(idx)
+                    : String(idx + 1);
+                return ui.button({
+                  key: `form-opt-${threadID}-${form.formID}-${idx}`,
+                  text: `[${letter}] ${option}`,
+                  size: "small",
+                  variant: idx === 0 ? "primary" : "outline",
+                  onPress: view.Handler(() => sendOption(option)),
+                });
+              }),
+            ]),
+          ]
+        : []),
+    ],
+  );
+}
+
 export function renderChecklistCard(todos: TimelineTodo[]): UiNode {
   const completedCount = todos.filter((item) => item.status === "completed").length;
+  const totalCount = todos.length;
   return ui.frame(
     {
       key: "thread-checklist-card",
@@ -251,13 +348,21 @@ export function renderChecklistCard(todos: TimelineTodo[]): UiNode {
           ui.icon("checklist", { size: 12, color: "icon-weak" }),
           ui.text("Pasos", LABEL_MUTED),
         ]),
-        ui.text(`${completedCount}/${todos.length}`, {
+        ui.text(`${completedCount}/${totalCount}`, {
           size: 11,
           color: "text-faint",
           tabular: true,
           noWrap: true,
         }),
       ]),
+      ui.progressBar({
+        key: "thread-checklist-progress",
+        w: "full",
+        value: completedCount,
+        max: Math.max(1, totalCount),
+        tone: "success",
+        height: 4,
+      }),
       ui.col({ w: "full", gap: 5 }, [
         ...todos.map((item) => {
           const indicator =
@@ -425,7 +530,7 @@ export function renderThreadDetail(
   sessionId: string,
   callbacks?: ThreadViewActions,
 ): UiNode {
-  const { Server, Models, Menu, Links, Diff } = app.services;
+  const { Server, Models, Menu, Links, Diff, System, Toast } = app.services;
   const { replyEditor } = app.editors;
   const onRefreshPrStatus = callbacks?.onRefreshPrStatus ?? app.onRefreshPrStatus;
 
@@ -433,6 +538,10 @@ export function renderThreadDetail(
   const combinedPermissions = mergePermissions(
     extractPendingPermissions(thread),
     timeline.pendingPermissions,
+  );
+  const combinedForms = mergePendingForms(
+    extractPendingForms(thread),
+    timeline.pendingForms ?? [],
   );
   const projectDefaultModel = formatModelRef(snap.project.threadModel);
   const activeModelRef =
@@ -451,6 +560,34 @@ export function renderThreadDetail(
   const timelineNodes: UiNode[] = [];
   const streamingText = timeline.streamingText ?? "";
   const hasStreamingText = streamingText.trim().length > 0;
+  const firstMsgTimestamp =
+    timeline.messages.find((item) => item.createdAt !== undefined && item.createdAt > 0)
+      ?.createdAt ??
+    (thread.createdAt > 0 ? thread.createdAt : thread.updatedAt);
+  const dayTimeLabel = formatDayTimeHeader(firstMsgTimestamp);
+
+  if (dayTimeLabel && (timeline.messages.length > 0 || thread.lastReportedSummary || hasStreamingText)) {
+    timelineNodes.push(
+      ui.row(
+        {
+          key: `day-time-${thread.id}`,
+          w: "full",
+          align: "center",
+          justify: "center",
+          gap: 8,
+          py: 2,
+        },
+        [
+          ui.text(dayTimeLabel, {
+            size: 10,
+            color: "text-weaker",
+            tabular: true,
+            noWrap: true,
+          }),
+        ],
+      ),
+    );
+  }
 
   if (timeline.messages.length > 0) {
     for (const msg of timeline.messages) {
@@ -492,27 +629,54 @@ export function renderThreadDetail(
           ),
         );
       } else {
+        const messageText = msg.text;
         timelineNodes.push(
-          ui.col({ key: msg.id, w: "full", gap: 4, py: 2 }, [
+          ui.col({ key: msg.id, w: "full", gap: 4, py: 2, hoverGroup: true }, [
             ...(msg.tools.length > 0
               ? [
-                  ui.row({ align: "center", gap: 4, wrap: true }, [
-                    ui.icon("code", { size: 11, color: "icon-weaker" }),
-                    ui.text(msg.tools.join(" · "), {
-                      size: 10,
-                      color: "text-weaker",
-                      mono: true,
-                    }),
-                  ]),
+                  ui.row(
+                    { w: "full", align: "center", gap: 4, wrap: true, pr: messageText ? 26 : 0 },
+                    [
+                      ui.icon("code", { size: 11, color: "icon-weaker" }),
+                      ui.text(msg.tools.join(" · "), {
+                        size: 10,
+                        color: "text-weaker",
+                        mono: true,
+                      }),
+                    ],
+                  ),
                 ]
               : []),
-            ...(msg.text
+            ...(messageText
               ? [
                   ui.markdown({
-                    source: msg.text,
+                    source: messageText,
                     size: 12,
                     selectable: true,
                   }),
+                  ui.box(
+                    {
+                      pin: { top: 0, right: 0 },
+                      revealOnHover: true,
+                      radius: 5,
+                      fill: "bg-base",
+                      shrink: false,
+                    },
+                    [
+                      ui.iconButton({
+                        key: `copy-msg-${msg.id}`,
+                        icon: "copy",
+                        size: "small",
+                        variant: "ghost",
+                        label: "Copiar respuesta",
+                        help: "Copiar respuesta",
+                        onPress: view.Handler(() => {
+                          System.CopyText(messageText);
+                          Toast.Info("Respuesta copiada");
+                        }),
+                      }),
+                    ],
+                  ),
                 ]
               : []),
           ]),
@@ -851,7 +1015,8 @@ export function renderThreadDetail(
             [
               ...(thread.status === "waiting_on_you" &&
               thread.waitingReason &&
-              combinedPermissions.length === 0
+              combinedPermissions.length === 0 &&
+              combinedForms.length === 0
                 ? [
                     ui.frame(
                       {
@@ -1012,6 +1177,9 @@ export function renderThreadDetail(
               ...timelineNodes,
               ...combinedPermissions.map((perm) =>
                 renderPermissionCard(view, app, thread.id, perm, sessionId, false),
+              ),
+              ...combinedForms.map((form) =>
+                renderFormCard(view, app, thread.id, form, sessionId, false, callbacks),
               ),
               ...(thread.status === "working"
                 ? [

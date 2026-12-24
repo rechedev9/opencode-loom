@@ -3,6 +3,7 @@ import {
   GROUP_ORDER,
   LABEL_FIELD,
   LABEL_MUTED,
+  extractPendingForms,
   extractPendingPermissions,
   formatCountdown,
   formatModelRef,
@@ -11,23 +12,81 @@ import {
   formatSnoozedUntilLabel,
   getPrStatusColor,
   isModelTier,
+  mergePendingForms,
   mergePermissions,
   renderEmptyState,
   statusIcon,
 } from "./helpers";
-import { renderPermissionCard } from "./thread-detail";
+import { renderFormCard, renderPermissionCard } from "./thread-detail";
 import type {
   ListDensity,
   ModelTier,
   ProjectSnapshot,
   ProjectsApp,
+  ThreadFilterMode,
   ThreadPrInfo,
   ThreadRecord,
+  ThreadSortMode,
+  ThreadStatus,
   ThreadViewActions,
 } from "./types";
 
 const expandedGroups = new Set<string>();
 const expandedArtifacts = new Set<string>();
+let localFilterMode: ThreadFilterMode = "all";
+let localSortMode: ThreadSortMode = "recent";
+
+function filterModeLabel(mode: ThreadFilterMode): string {
+  if (mode === "waiting") return "Esperando";
+  if (mode === "working") return "Trabajando";
+  if (mode === "pr") return "Con PR";
+  if (mode === "collisions") return "Colisiones";
+  return "Todos";
+}
+
+function sortModeLabel(mode: ThreadSortMode): string {
+  if (mode === "priority") return "Prioridad";
+  if (mode === "oldest") return "Más antiguos";
+  return "Recientes";
+}
+
+function matchesThreadFilter(thread: ThreadRecord, mode: ThreadFilterMode): boolean {
+  if (mode === "waiting") return thread.status === "waiting_on_you";
+  if (mode === "working") return thread.status === "working" || thread.status === "landing";
+  if (mode === "pr") {
+    return Boolean(thread.prNumber !== undefined || thread.prUrl || thread.prInfo);
+  }
+  if (mode === "collisions") {
+    return Boolean(thread.collisions && thread.collisions.length > 0);
+  }
+  return true;
+}
+
+function statusSortRank(status: ThreadStatus): number {
+  if (status === "waiting_on_you") return 0;
+  if (status === "ready_for_review") return 1;
+  if (status === "working") return 2;
+  if (status === "landing") return 3;
+  if (status === "queued") return 4;
+  if (status === "idle") return 5;
+  if (status === "snoozed") return 6;
+  return 7;
+}
+
+function sortThreads(threads: ThreadRecord[], mode: ThreadSortMode): ThreadRecord[] {
+  const copy = [...threads];
+  copy.sort((a, b) => {
+    if (mode === "oldest") {
+      return a.updatedAt - b.updatedAt;
+    }
+    if (mode === "priority") {
+      const rankDiff = statusSortRank(a.status) - statusSortRank(b.status);
+      if (rankDiff !== 0) return rankDiff;
+    }
+    return b.updatedAt - a.updatedAt;
+  });
+  return copy;
+}
 
 function renderCompactPrBadge(prLabel: string, prInfo?: ThreadPrInfo): UiNode {
   let variant: "neutral" | "accent" | "subtle" | "warning" | "danger" | "success" = "success";
@@ -191,10 +250,16 @@ function renderThreadRow(
   thread: ThreadRecord,
   sessionId: string,
   isCompact: boolean,
+  callbacks?: ThreadViewActions,
 ): UiNode {
   const { Server } = app.services;
-  const cachedPerms = app.timelinesByThread.get(thread.id)?.pendingPermissions ?? [];
+  const cachedTimeline = app.timelinesByThread.get(thread.id);
+  const cachedPerms = cachedTimeline?.pendingPermissions ?? [];
   const threadPerms = mergePermissions(extractPendingPermissions(thread), cachedPerms);
+  const threadForms = mergePendingForms(
+    extractPendingForms(thread),
+    cachedTimeline?.pendingForms ?? [],
+  );
   const subtitleText =
     thread.status === "snoozed"
       ? formatSnoozedUntilLabel(thread.snoozedUntil)
@@ -220,8 +285,10 @@ function renderThreadRow(
       : `${collisions.length} colisiones (${firstCollision.filePath} con ${firstCollision.otherThreadTitle})`
     : "";
   const isResolved = thread.status === "resolved";
+  const isWorking = thread.status === "working";
+  const canQuickResolve = thread.status === "idle" || thread.status === "ready_for_review";
 
-  const reopenButton = isResolved
+  const quickActionButton = isResolved
     ? ui.box({ revealOnHover: true, shrink: false }, [
         ui.iconButton({
           key: `reopen-${thread.id}`,
@@ -240,7 +307,43 @@ function renderThreadRow(
           }),
         }),
       ])
-    : null;
+    : isWorking
+      ? ui.box({ revealOnHover: true, shrink: false }, [
+          ui.iconButton({
+            key: `stop-${thread.id}`,
+            icon: "stop",
+            size: "small",
+            variant: "ghost",
+            label: `Parar ${thread.title}`,
+            help: "Parar hilo",
+            onPress: view.Handler(async () => {
+              await Server.RpcAsync("projects", "stopThread", {
+                threadID: thread.id,
+              });
+              app.refreshAll(sessionId);
+            }),
+          }),
+        ])
+      : canQuickResolve
+        ? ui.box({ revealOnHover: true, shrink: false }, [
+            ui.iconButton({
+              key: `resolve-${thread.id}`,
+              icon: "check",
+              size: "small",
+              variant: "ghost",
+              label: `Resolver ${thread.title}`,
+              help: "Marcar como resuelto",
+              onPress: view.Handler(async () => {
+                await Server.RpcAsync("projects", "setThreadStatus", {
+                  threadID: thread.id,
+                  status: "resolved",
+                  subtitle: "Resuelto",
+                });
+                app.refreshAll(sessionId);
+              }),
+            }),
+          ])
+        : null;
 
   if (isCompact) {
     const compactHelpParts: string[] = [];
@@ -281,7 +384,7 @@ function renderThreadRow(
               }),
             ]),
             ui.row({ align: "center", gap: 5, shrink: false }, [
-              ...(reopenButton ? [reopenButton] : []),
+              ...(quickActionButton ? [quickActionButton] : []),
               ...(prLabel ? [renderCompactPrBadge(prLabel, thread.prInfo)] : []),
               ui.text(formatRelativeTime(thread.updatedAt), {
                 size: 11,
@@ -294,11 +397,14 @@ function renderThreadRow(
           ]),
         ],
       ),
-      ...(thread.status === "waiting_on_you" && threadPerms.length > 0
+      ...(thread.status === "waiting_on_you" && (threadPerms.length > 0 || threadForms.length > 0)
         ? [
             ui.col({ w: "full", pl: 20, pr: 4, gap: 4 }, [
               ...threadPerms.map((perm) =>
                 renderPermissionCard(view, app, thread.id, perm, sessionId, true),
+              ),
+              ...threadForms.map((form) =>
+                renderFormCard(view, app, thread.id, form, sessionId, true, callbacks),
               ),
             ]),
           ]
@@ -336,7 +442,7 @@ function renderThreadRow(
               }),
             ]),
             ui.row({ align: "center", gap: 5, shrink: false }, [
-              ...(reopenButton ? [reopenButton] : []),
+              ...(quickActionButton ? [quickActionButton] : []),
               ...(collisions.length > 0
                 ? [
                     ui.icon("warning", {
@@ -428,11 +534,14 @@ function renderThreadRow(
         ]),
       ],
     ),
-    ...(thread.status === "waiting_on_you" && threadPerms.length > 0
+    ...(thread.status === "waiting_on_you" && (threadPerms.length > 0 || threadForms.length > 0)
       ? [
           ui.col({ w: "full", pl: 20, pr: 4, gap: 4 }, [
             ...threadPerms.map((perm) =>
               renderPermissionCard(view, app, thread.id, perm, sessionId, true),
+            ),
+            ...threadForms.map((form) =>
+              renderFormCard(view, app, thread.id, form, sessionId, true, callbacks),
             ),
           ]),
         ]
@@ -448,28 +557,162 @@ export function renderThreadsList(
   sessionId: string,
   callbacks?: ThreadViewActions,
 ): UiNode[] {
+  const { Menu } = app.services;
   const cleaningMode = app.getCleaningMode();
   const density: ListDensity =
     callbacks?.getListDensity?.() ?? app.getListDensity?.() ?? "comfortable";
   const isCompact = density === "compact";
+  const activeFilter: ThreadFilterMode =
+    callbacks?.getThreadFilterMode?.() ?? app.getThreadFilterMode?.() ?? localFilterMode;
+  const activeSort: ThreadSortMode =
+    callbacks?.getThreadSortMode?.() ?? app.getThreadSortMode?.() ?? localSortMode;
+
+  const setFilterMode = (nextMode: ThreadFilterMode): void => {
+    localFilterMode = nextMode;
+    if (callbacks?.setThreadFilterMode) {
+      callbacks.setThreadFilterMode(nextMode);
+    } else if (app.setThreadFilterMode) {
+      app.setThreadFilterMode(nextMode);
+    } else {
+      app.notifyChanged();
+    }
+  };
+
+  const setSortMode = (nextSort: ThreadSortMode): void => {
+    localSortMode = nextSort;
+    if (callbacks?.setThreadSortMode) {
+      callbacks.setThreadSortMode(nextSort);
+    } else if (app.setThreadSortMode) {
+      app.setThreadSortMode(nextSort);
+    } else {
+      app.notifyChanged();
+    }
+  };
+
   const query = filterText.trim().toLowerCase();
-  const filteredThreads = query
-    ? snap.threads.filter((t) => {
-        const prStr = t.prNumber !== undefined ? `#${t.prNumber}` : "";
-        return (
-          t.title.toLowerCase().includes(query) ||
-          t.subtitle.toLowerCase().includes(query) ||
-          (t.goal ?? "").toLowerCase().includes(query) ||
-          (t.waitingReason ?? "").toLowerCase().includes(query) ||
-          (t.branch ?? "").toLowerCase().includes(query) ||
-          prStr.includes(query)
-        );
-      })
-    : snap.threads;
+  const hasAnyFilter = Boolean(query) || activeFilter !== "all";
+  const filteredThreads = snap.threads.filter((t) => {
+    if (!matchesThreadFilter(t, activeFilter)) return false;
+    if (!query) return true;
+    const prStr = t.prNumber !== undefined ? `#${t.prNumber}` : "";
+    return (
+      t.title.toLowerCase().includes(query) ||
+      t.subtitle.toLowerCase().includes(query) ||
+      (t.goal ?? "").toLowerCase().includes(query) ||
+      (t.waitingReason ?? "").toLowerCase().includes(query) ||
+      (t.branch ?? "").toLowerCase().includes(query) ||
+      prStr.includes(query)
+    );
+  });
 
   const nodes: UiNode[] = [];
 
-  if (snap.project.artifacts.length > 0 && !query) {
+  const filterMenuAnchorKey = `threads-filter-menu-${snap.project.id}`;
+  nodes.push(
+    ui.row(
+      {
+        key: "threads-filter-toolbar",
+        w: "full",
+        align: "center",
+        justify: "between",
+        gap: 6,
+        pb: 2,
+      },
+      [
+        ui.row({ align: "center", gap: 5, grow: 1, shrink: true, minW: 0, wrap: true }, [
+          ...(activeFilter !== "all"
+            ? [
+                ui.row(
+                  {
+                    key: `active-filter-chip-${activeFilter}`,
+                    align: "center",
+                    gap: 4,
+                    px: 7,
+                    py: 2,
+                    radius: 10,
+                    fill: "surface-1",
+                    border: "border-weak",
+                    borderWidth: 1,
+                    hover: "surface-hover",
+                    cursor: "pointer",
+                    help: "Quitar filtro activo",
+                    onPress: view.Handler(() => setFilterMode("all")),
+                  },
+                  [
+                    ui.text(filterModeLabel(activeFilter), {
+                      size: 10,
+                      weight: "medium",
+                      color: "text-strong",
+                      noWrap: true,
+                    }),
+                    ui.icon("close-small", { size: 11, color: "icon-weak", shrink: false }),
+                  ],
+                ),
+              ]
+            : []),
+          ...(activeSort !== "recent"
+            ? [
+                ui.text(`Orden: ${sortModeLabel(activeSort)}`, {
+                  size: 10,
+                  color: "text-weaker",
+                  noWrap: true,
+                }),
+              ]
+            : []),
+        ]),
+        ui.iconButton({
+          key: filterMenuAnchorKey,
+          icon: "sliders",
+          size: "small",
+          variant: activeFilter !== "all" || activeSort !== "recent" ? "neutral" : "ghost",
+          label: "Filtrar y ordenar hilos",
+          help: "Filtrar y ordenar hilos",
+          menuTrigger: true,
+          onPress: view.Handler(async () => {
+            const picked = await Menu.OpenAsync({
+              anchorKey: filterMenuAnchorKey,
+              side: "bottom",
+              align: "end",
+              label: "Filtrar y ordenar",
+              items: [
+                { id: "filter:all", title: "Todos", checked: activeFilter === "all" },
+                {
+                  id: "filter:waiting",
+                  title: "Esperando",
+                  checked: activeFilter === "waiting",
+                },
+                {
+                  id: "filter:working",
+                  title: "Trabajando",
+                  checked: activeFilter === "working",
+                },
+                { id: "filter:pr", title: "Con PR", checked: activeFilter === "pr" },
+                {
+                  id: "filter:collisions",
+                  title: "Colisiones",
+                  checked: activeFilter === "collisions",
+                },
+                { kind: "separator" },
+                { id: "sort:recent", title: "Recientes", checked: activeSort === "recent" },
+                { id: "sort:priority", title: "Prioridad", checked: activeSort === "priority" },
+                { id: "sort:oldest", title: "Más antiguos", checked: activeSort === "oldest" },
+              ],
+            });
+            if (picked === "filter:all") setFilterMode("all");
+            else if (picked === "filter:waiting") setFilterMode("waiting");
+            else if (picked === "filter:working") setFilterMode("working");
+            else if (picked === "filter:pr") setFilterMode("pr");
+            else if (picked === "filter:collisions") setFilterMode("collisions");
+            else if (picked === "sort:recent") setSortMode("recent");
+            else if (picked === "sort:priority") setSortMode("priority");
+            else if (picked === "sort:oldest") setSortMode("oldest");
+          }),
+        }),
+      ],
+    ),
+  );
+
+  if (snap.project.artifacts.length > 0 && !hasAnyFilter) {
     nodes.push(renderArtifactsCollapse(view, app, snap, sessionId, callbacks));
   }
 
@@ -477,7 +720,10 @@ export function renderThreadsList(
 
   for (const group of GROUP_ORDER) {
     if (group.status === "resolved") continue;
-    const items = filteredThreads.filter((t) => t.status === group.status);
+    const items = sortThreads(
+      filteredThreads.filter((t) => t.status === group.status),
+      activeSort,
+    );
     if (items.length === 0) continue;
     activeThreadCount += items.length;
 
@@ -531,7 +777,7 @@ export function renderThreadsList(
         ...(isOpen
           ? [
               ...visibleItems.map((thread) =>
-                renderThreadRow(view, app, snap, thread, sessionId, isCompact),
+                renderThreadRow(view, app, snap, thread, sessionId, isCompact, callbacks),
               ),
               ...(hiddenInGroup > 0
                 ? [
@@ -554,29 +800,38 @@ export function renderThreadsList(
     );
   }
 
-  const resolvedItems = filteredThreads.filter((t) => t.status === "resolved");
+  const resolvedItems = sortThreads(
+    filteredThreads.filter((t) => t.status === "resolved"),
+    activeSort,
+  );
 
   if (filteredThreads.length === 0) {
-    if (query) {
+    if (hasAnyFilter) {
       const hiddenCount = snap.threads.length;
+      const emptyTitle = query
+        ? `Sin hilos que coincidan con "${filterText.trim()}"`
+        : `Sin hilos con el filtro "${filterModeLabel(activeFilter)}"`;
       nodes.push(
         renderEmptyState({
-          icon: "magnifying-glass",
-          title: `Sin hilos que coincidan con "${filterText.trim()}"`,
+          icon: query ? "magnifying-glass" : "sliders",
+          title: emptyTitle,
           body:
             hiddenCount > 0
               ? `Hay ${hiddenCount} ${hiddenCount === 1 ? "hilo oculto" : "hilos ocultos"} por el filtro actual.`
-              : "Prueba con otro término de búsqueda.",
-          actionLabel: "Limpiar búsqueda",
+              : "Prueba con otro criterio de búsqueda o filtro.",
+          actionLabel: query ? "Limpiar filtros" : "Quitar filtro",
           actionIcon: "close",
           onAction: view.Handler(() => {
-            if (callbacks?.onClearFilter) {
-              callbacks.onClearFilter();
-            } else if (app.onClearFilter) {
-              app.onClearFilter();
-            } else {
-              app.editors.filterEditor.SetText("");
-              app.notifyChanged();
+            if (activeFilter !== "all") setFilterMode("all");
+            if (query) {
+              if (callbacks?.onClearFilter) {
+                callbacks.onClearFilter();
+              } else if (app.onClearFilter) {
+                app.onClearFilter();
+              } else {
+                app.editors.filterEditor.SetText("");
+                app.notifyChanged();
+              }
             }
           }),
         }),
@@ -593,7 +848,7 @@ export function renderThreadsList(
         }),
       );
     }
-  } else if (activeThreadCount === 0 && resolvedItems.length > 0 && !query) {
+  } else if (activeThreadCount === 0 && resolvedItems.length > 0 && !hasAnyFilter) {
     nodes.push(
       renderEmptyState({
         icon: "check",
@@ -664,7 +919,7 @@ export function renderThreadsList(
         ...(isResolvedOpen
           ? [
               ...visibleResolved.map((thread) =>
-                renderThreadRow(view, app, snap, thread, sessionId, isCompact),
+                renderThreadRow(view, app, snap, thread, sessionId, isCompact, callbacks),
               ),
               ...(hiddenResolved > 0
                 ? [

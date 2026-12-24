@@ -86,6 +86,9 @@ export interface PendingPermissionInfo {
 export interface PendingFormInfo {
   readonly formID: string;
   readonly title: string;
+  readonly question?: string;
+  readonly options?: readonly string[];
+  readonly fieldKey?: string;
 }
 
 export interface MemoryEntry {
@@ -158,6 +161,8 @@ export interface ProjectRecord {
   readonly instructions: string;
   readonly pinned: boolean;
   readonly paused: boolean;
+  readonly icon?: string;
+  readonly color?: string;
   readonly maxConcurrentThreads?: number;
   readonly coordinatorModel?: ModelSelection;
   readonly threadModel?: ModelSelection;
@@ -182,6 +187,8 @@ export interface ProjectSummary {
   readonly coordinatorSessionID: string;
   readonly pinned: boolean;
   readonly paused: boolean;
+  readonly icon?: string;
+  readonly color?: string;
   readonly waitingCount: number;
   readonly workingCount: number;
   readonly reviewCount: number;

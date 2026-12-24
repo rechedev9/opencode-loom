@@ -4,6 +4,7 @@ import {
   emptyAutomationsState,
   emptyProjectUsageState,
   emptyTimelineState,
+  extractPendingForms,
   extractPendingPermissions,
   formatModelRef,
   formatShortModelName,
@@ -14,6 +15,7 @@ import {
   getString,
   isProjectSnapshot,
   isProjectSummaryList,
+  mergePendingForms,
   mergePermissions,
   parseActiveStep,
   parseAutomationsPayload,
@@ -38,7 +40,9 @@ import type {
   ProjectSnapshot,
   ProjectSummary,
   ProjectUsageState,
+  ThreadFilterMode,
   ThreadRecord,
+  ThreadSortMode,
   ThreadStatus,
   ThreadTimelineState,
   ThreadViewTab,
@@ -54,6 +58,12 @@ export interface RpcErrorLike {
 export interface GuiMutableState {
   projects: ProjectSummary[];
   listDensity: ListDensity;
+  threadFilterMode: ThreadFilterMode;
+  threadSortMode: ThreadSortMode;
+  newProjectIcon: string;
+  newProjectColor: string;
+  settingsIcon: string;
+  settingsColor: string;
   windowVisible: boolean;
   activeTab: PanelTab;
   threadSubTab: ThreadViewTab;
@@ -255,6 +265,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
   let lastLiveTimelineFetchAt = 0;
   let pendingLiveTimelineTask: TaskHandle | null = null;
   let pendingLiveTimelineThreadId: string | null = null;
+  const pendingFormBusy = new Set<string>();
 
   const toastError = (title: string) => Toast.Show({ title, variant: "error" });
   const toastOk = (title: string) => Toast.Show({ title, variant: "success" });
@@ -313,6 +324,10 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
           extractPendingPermissions(payload),
           extractPendingPermissions(threadObj),
         );
+        const payloadForms = mergePendingForms(
+          extractPendingForms(payload),
+          extractPendingForms(threadObj),
+        );
         const model =
           formatModelRef(getProp(payload, "model")) ||
           formatModelRef(getProp(threadObj, "model")) ||
@@ -321,6 +336,8 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
 
         const prevPermKey = current.pendingPermissions.map((p) => p.requestID).join(",");
         const nextPermKey = payloadPerms.map((p) => p.requestID).join(",");
+        const prevFormKey = (current.pendingForms ?? []).map((f) => f.formID).join(",");
+        const nextFormKey = payloadForms.map((f) => f.formID).join(",");
         maps.timelinesByThread.set(threadID, {
           loading: false,
           loaded: true,
@@ -330,11 +347,12 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
           todos: parseTimelineTodos(payload),
           activeStep: parseActiveStep(payload),
           pendingPermissions: payloadPerms,
+          pendingForms: payloadForms,
           model,
           updatedAt: Date.now(),
           streamingText: "",
         });
-        if (prevPermKey !== nextPermKey) signals.panel();
+        if (prevPermKey !== nextPermKey || prevFormKey !== nextFormKey) signals.panel();
       } catch (err) {
         const current = maps.timelinesByThread.get(threadID) ?? emptyTimelineState();
         maps.timelinesByThread.set(threadID, {
@@ -1048,6 +1066,46 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
     });
   }
 
+  function handleReplyForm(
+    threadID: string,
+    formID: string,
+    answer: Record<string, unknown>,
+    sessionId?: string,
+  ): void {
+    if (pendingFormBusy.has(formID)) return;
+    pendingFormBusy.add(formID);
+    signals.panel();
+    signals.timeline();
+    task.spawn(async () => {
+      try {
+        const res = await Server.RpcAsync<unknown>("projects", "replyForm", {
+          threadID,
+          formID,
+          answer,
+        });
+        if (!res.ok) {
+          toastError(res.error ?? "No se pudo enviar la respuesta al formulario");
+          return;
+        }
+        const cached = maps.timelinesByThread.get(threadID);
+        if (cached && cached.pendingForms) {
+          maps.timelinesByThread.set(threadID, {
+            ...cached,
+            pendingForms: cached.pendingForms.filter((item) => item.formID !== formID),
+          });
+          state.timelineRevision += 1;
+        }
+        toastOk("Respuesta enviada");
+        refreshAll(sessionId);
+        if (state.selectedThreadId === threadID) loadThreadTimeline(threadID, true);
+      } finally {
+        pendingFormBusy.delete(formID);
+        signals.panel();
+        signals.timeline();
+      }
+    });
+  }
+
   function handleCleanupIdle(projectID: string, sessionId?: string): void {
     if (state.cleaningMode !== null) return;
     state.cleaningMode = "idle";
@@ -1179,15 +1237,26 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
     const verifyCommand = editors.settingsVerifyCommandEditor.Text().trim();
     const autoFixCi = state.settingsAutoFixCi;
     const autoEscalateTier = state.settingsAutoEscalateTier;
+    const icon = state.settingsIcon.trim();
+    const color = state.settingsColor.trim();
 
     state.savingSettings = true;
     signals.changed();
     task.spawn(async () => {
       try {
-        let res = await Server.RpcAsync<unknown>("projects", "updateProject", {
+        const updateWithAppearance: Record<string, unknown> = {
           projectID, name, goal, instructions, pinned, paused, coordinatorModel, threadModel,
           modelTiers, allowCrossProjectMessaging, maxConcurrentThreads, verifyCommand, autoFixCi, autoEscalateTier,
-        });
+          ...(icon ? { icon } : {}),
+          ...(color ? { color } : {}),
+        };
+        let res = await Server.RpcAsync<unknown>("projects", "updateProject", updateWithAppearance);
+        if (!res.ok && res.status === 400) {
+          res = await Server.RpcAsync<unknown>("projects", "updateProject", {
+            projectID, name, goal, instructions, pinned, paused, coordinatorModel, threadModel,
+            modelTiers, allowCrossProjectMessaging, maxConcurrentThreads, verifyCommand, autoFixCi, autoEscalateTier,
+          });
+        }
         if (!res.ok && res.status === 400) {
           res = await Server.RpcAsync<unknown>("projects", "updateProject", {
             projectID, name, goal, instructions, pinned, paused, coordinatorModel, threadModel,
@@ -1488,6 +1557,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
     handleSetThreadModel,
     openThreadModelPicker,
     handleReplyPermission,
+    handleReplyForm,
     handleCleanupIdle,
     handleDeleteResolved,
     submitThreadReply,

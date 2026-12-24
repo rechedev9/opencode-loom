@@ -36,6 +36,17 @@ export interface PendingPermission {
   detail: string;
 }
 
+export interface PendingFormInfo {
+  formID: string;
+  title: string;
+  question?: string;
+  options?: string[];
+  fieldKey?: string;
+}
+
+export type ThreadFilterMode = "all" | "waiting" | "working" | "pr" | "collisions";
+export type ThreadSortMode = "recent" | "priority" | "oldest";
+
 export interface TimelineMessage {
   id: string;
   role: "user" | "assistant";
@@ -80,6 +91,7 @@ export interface ThreadTimelineState {
   todos: TimelineTodo[];
   activeStep: ActiveStepInfo | null;
   pendingPermissions: PendingPermission[];
+  pendingForms?: PendingFormInfo[];
   model: string;
   updatedAt: number;
   streamingText?: string;
@@ -102,6 +114,16 @@ export interface ThreadViewCallbacks {
     otherThreadID?: string,
   ) => void;
   onClearFilter?: () => void;
+  getThreadFilterMode?: () => ThreadFilterMode;
+  setThreadFilterMode?: (m: ThreadFilterMode) => void;
+  getThreadSortMode?: () => ThreadSortMode;
+  setThreadSortMode?: (m: ThreadSortMode) => void;
+  onReplyForm?: (
+    threadID: string,
+    formID: string,
+    answer: Record<string, unknown>,
+    sessionId: string,
+  ) => void;
 }
 
 export interface ThreadViewActions extends ThreadViewCallbacks {
@@ -117,6 +139,8 @@ export interface ProjectSummary {
   coordinatorSessionID: string;
   pinned: boolean;
   paused: boolean;
+  icon?: string;
+  color?: string;
   waitingCount: number;
   workingCount: number;
   reviewCount: number;
@@ -185,6 +209,8 @@ export interface ProjectRecord {
   instructions: string;
   pinned: boolean;
   paused: boolean;
+  icon?: string;
+  color?: string;
   coordinatorModel?: string | ModelSelection;
   threadModel?: string | ModelSelection;
   modelTiers?: ModelTiersConfig;
@@ -492,4 +518,14 @@ export interface ProjectsApp {
     otherThreadID?: string,
   ) => void;
   onClearFilter?: () => void;
+  getThreadFilterMode?: () => ThreadFilterMode;
+  setThreadFilterMode?: (m: ThreadFilterMode) => void;
+  getThreadSortMode?: () => ThreadSortMode;
+  setThreadSortMode?: (m: ThreadSortMode) => void;
+  onReplyForm?: (
+    threadID: string,
+    formID: string,
+    answer: Record<string, unknown>,
+    sessionId: string,
+  ) => void;
 }

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import type { Plugin } from "@opencode/plugin";
 import { hasDependencyCycle } from "./fsm.ts";
+import { buildPendingFormInfo, normalizeOptionalText } from "./forms.ts";
 import { buildProjectHandoffMarkdown } from "./handoff.ts";
 import { COORDINATOR_AGENT_ID } from "./prompts.ts";
 import { stripUndefinedJson } from "./rpc-sanitize.ts";
@@ -62,6 +63,8 @@ export interface ProjectsRpcDeps {
     directory?: string;
     instructions?: string;
     pinned?: boolean;
+    icon?: string;
+    color?: string;
   }) => Promise<ProjectSnapshot>;
   readonly spawnThread: (input: SpawnThreadParams) => Promise<ThreadRecord | undefined>;
   readonly deliverMessageToThread: (
@@ -97,7 +100,12 @@ export interface ProjectsRpcDeps {
   ) => TokenCostSummary;
   readonly syncCoordinatorContext: (projectID: string) => Promise<void>;
   readonly syncWorkerContext: (project: ProjectRecord, thread: ThreadRecord) => Promise<void>;
-  readonly emitChange: (projectID: string, reason: string, threadID?: string) => Promise<void>;
+  readonly emitChange: (
+    projectID: string,
+    reason: string,
+    threadID?: string,
+    threadPatch?: ThreadRecord | Record<string, unknown>,
+  ) => Promise<void>;
   readonly clearCollisionsWithThread: (
     projectID: string,
     finishedThreadIDs: readonly string[],
@@ -285,6 +293,8 @@ export function registerProjectsRpc(
           directory: readString(rawInput, "directory"),
           instructions: readString(rawInput, "instructions"),
           pinned: readBool(rawInput, "pinned"),
+          icon: normalizeOptionalText(readString(rawInput, "icon")),
+          color: normalizeOptionalText(readString(rawInput, "color")),
         });
         return { snapshot: { ...snapshot } };
       },
@@ -304,6 +314,8 @@ export function registerProjectsRpc(
         const verifyTimeoutRaw = readNumber(rawInput, "verifyTimeoutMs");
         const autoFixCi = readBool(rawInput, "autoFixCi");
         const autoEscalateTier = readBool(rawInput, "autoEscalateTier");
+        const iconInput = readString(rawInput, "icon");
+        const colorInput = readString(rawInput, "color");
 
         const resolveModelOpt = (
           inputVal: string | undefined,
@@ -321,6 +333,8 @@ export function registerProjectsRpc(
           instructions: instructions !== undefined ? instructions.trim() : project.instructions,
           pinned: pinned ?? project.pinned,
           paused: paused ?? project.paused,
+          icon: iconInput === undefined ? project.icon : normalizeOptionalText(iconInput),
+          color: colorInput === undefined ? project.color : normalizeOptionalText(colorInput),
           maxConcurrentThreads: parsePositiveIntOption(maxConcurrentRaw, project.maxConcurrentThreads),
           coordinatorModel: resolveModelOpt(coordinatorModelInput, project.coordinatorModel),
           threadModel: resolveModelOpt(threadModelInput, project.threadModel),
@@ -435,7 +449,7 @@ export function registerProjectsRpc(
         if (updated) {
           await deps.clearCollisionsWithThread(updated.projectID, [updated.id]);
           await deps.syncCoordinatorContext(updated.projectID);
-          await deps.emitChange(updated.projectID, "thread_stopped", updated.id);
+          await deps.emitChange(updated.projectID, "thread_stopped", updated.id, updated);
           await deps.drainProjectQueue(updated.projectID);
         }
         return { interrupted };
@@ -465,7 +479,7 @@ export function registerProjectsRpc(
           await deps.clearCollisionsWithThread(updated.projectID, [updated.id]);
         }
         await deps.syncCoordinatorContext(updated.projectID);
-        await deps.emitChange(updated.projectID, "thread_status_changed", updated.id);
+        await deps.emitChange(updated.projectID, "thread_status_changed", updated.id, updated);
         if (updated.status !== "working") {
           await deps.drainProjectQueue(updated.projectID);
         }
@@ -490,7 +504,7 @@ export function registerProjectsRpc(
             return context.error("not_found", "Thread not found", { threadID });
           }
           await deps.syncCoordinatorContext(cleared.projectID);
-          await deps.emitChange(cleared.projectID, "thread_model_changed", cleared.id);
+          await deps.emitChange(cleared.projectID, "thread_model_changed", cleared.id, cleared);
           return { thread: { ...cleared }, model: null };
         }
 
@@ -521,7 +535,7 @@ export function registerProjectsRpc(
           return context.error("not_found", "Thread not found", { threadID });
         }
         await deps.syncCoordinatorContext(updated.projectID);
-        await deps.emitChange(updated.projectID, "thread_model_changed", updated.id);
+        await deps.emitChange(updated.projectID, "thread_model_changed", updated.id, updated);
         return { thread: { ...updated }, model: canonicalModel };
       },
       writeMemory: async (rawInput, context) => {
@@ -598,10 +612,23 @@ export function registerProjectsRpc(
           resources: [...req.resources],
           ...(req.message !== undefined ? { message: req.message } : {}),
         }));
-        const pendingForms: PendingFormInfo[] = formList.map((form) => ({
-          formID: form.id,
-          title: form.title,
-        }));
+        const pendingForms: PendingFormInfo[] = await Promise.all(
+          formList.map(async (form) => {
+            const inlineFields = prop(form, "fields");
+            if (Array.isArray(inlineFields) && inlineFields.length > 0) {
+              return buildPendingFormInfo(form.id, form.title, inlineFields);
+            }
+            try {
+              const detail = await deps.session.form.get({
+                sessionID: thread.sessionID,
+                formID: form.id,
+              });
+              return buildPendingFormInfo(form.id, form.title, prop(detail, "fields"));
+            } catch {
+              return { formID: form.id, title: form.title };
+            }
+          }),
+        );
         const activeStep = buildActiveStep(thread, deps.getStepStartedAt(thread.id));
         const model =
           formatModelRef(sessionInfo?.model) ?? extracted.latestModel ?? thread.model ?? null;
@@ -655,7 +682,7 @@ export function registerProjectsRpc(
         if (updated) {
           deps.markTurnStarted(updated.id, now);
           await deps.syncCoordinatorContext(updated.projectID);
-          await deps.emitChange(updated.projectID, "permission_replied", updated.id);
+          await deps.emitChange(updated.projectID, "permission_replied", updated.id, updated);
         }
         return { replied: true };
       },
@@ -705,7 +732,7 @@ export function registerProjectsRpc(
         if (updated) {
           deps.markTurnStarted(updated.id, now);
           await deps.syncCoordinatorContext(updated.projectID);
-          await deps.emitChange(updated.projectID, "form_replied", updated.id);
+          await deps.emitChange(updated.projectID, "form_replied", updated.id, updated);
         }
         return { replied: true };
       },
@@ -960,8 +987,8 @@ export function registerProjectsRpc(
           await deps.syncWorkerContext(project, moved);
           await deps.syncCoordinatorContext(previousProjectID);
           await deps.syncCoordinatorContext(project.id);
-          await deps.emitChange(previousProjectID, "thread_moved_out", moved.id);
-          await deps.emitChange(project.id, "thread_moved_in", moved.id);
+          await deps.emitChange(previousProjectID, "thread_moved_out", moved.id, moved);
+          await deps.emitChange(project.id, "thread_moved_in", moved.id, moved);
           await deps.drainProjectQueue(previousProjectID);
           return { thread: { ...moved } };
         }
@@ -995,7 +1022,7 @@ export function registerProjectsRpc(
         await store.mutateProject(project.id, (current) => ({ ...current, updatedAt: now }));
         await deps.syncWorkerContext(project, thread);
         await deps.syncCoordinatorContext(project.id);
-        await deps.emitChange(project.id, "thread_moved_in", thread.id);
+        await deps.emitChange(project.id, "thread_moved_in", thread.id, thread);
         return { thread: { ...thread } };
       },
       getWorkspaceOverview: async () => {
@@ -1097,7 +1124,7 @@ export function registerProjectsRpc(
           });
           if (!updated) return context.error("not_found", "Thread not found", { threadID });
           await deps.syncCoordinatorContext(updated.projectID);
-          await deps.emitChange(updated.projectID, "collision_resolved", updated.id);
+          await deps.emitChange(updated.projectID, "collision_resolved", updated.id, updated);
           return { thread: { ...updated } };
         }
 
@@ -1150,7 +1177,7 @@ export function registerProjectsRpc(
           if (!updated) return context.error("not_found", "Thread not found", { threadID });
           await deps.clearCollisionsWithThread(updated.projectID, [updated.id]);
           await deps.syncCoordinatorContext(updated.projectID);
-          await deps.emitChange(updated.projectID, "collision_resolved", updated.id);
+          await deps.emitChange(updated.projectID, "collision_resolved", updated.id, updated);
           await deps.drainProjectQueue(updated.projectID);
           const latest = (await store.getThread(updated.id)) ?? updated;
           return { thread: { ...latest } };
@@ -1205,7 +1232,7 @@ export function registerProjectsRpc(
 
         await deps.clearCollisionsWithThread(updated.projectID, [updated.id]);
         await deps.syncCoordinatorContext(updated.projectID);
-        await deps.emitChange(updated.projectID, "collision_resolved", updated.id);
+        await deps.emitChange(updated.projectID, "collision_resolved", updated.id, updated);
         return { thread: { ...updated } };
       },
     }),

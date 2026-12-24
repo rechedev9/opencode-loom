@@ -22,6 +22,7 @@ import {
   isProjectSnapshot,
   mergeThreadFromPayload,
   parseModelTiers,
+  parseThreadRecord,
   unwrapRpc,
 } from "./helpers";
 import { renderMissionControlView } from "./mission-control";
@@ -32,7 +33,12 @@ import {
   type GuiMutableState,
 } from "./rpc-bridge";
 import { registerProjectSettingsDialog } from "./settings";
-import { registerProjectHeaderSlot, registerSidebarSlot } from "./sidebar";
+import {
+  registerProjectHeaderSlot,
+  registerSidebarSlot,
+  resolveProjectColor,
+  resolveProjectIcon,
+} from "./sidebar";
 import { renderThreadDetail } from "./thread-detail";
 import { registerNewThreadDialog, renderThreadsList } from "./thread-list";
 import type {
@@ -42,7 +48,9 @@ import type {
   ProjectSnapshot,
   ProjectSummary,
   ProjectsApp,
+  ThreadFilterMode,
   ThreadRecord,
+  ThreadSortMode,
   ThreadStatus,
   ThreadViewActions,
 } from "./types";
@@ -81,6 +89,12 @@ export default plugin.defineWindow((ctx) => {
   const state: GuiMutableState = {
     projects: [],
     listDensity: "comfortable",
+    threadFilterMode: "all",
+    threadSortMode: "recent",
+    newProjectIcon: "folder",
+    newProjectColor: "",
+    settingsIcon: "folder",
+    settingsColor: "",
     windowVisible: true,
     activeTab: "threads",
     threadSubTab: "chat",
@@ -220,6 +234,18 @@ export default plugin.defineWindow((ctx) => {
     task.spawn(saveUiPrefs);
   }
 
+  function setThreadFilterMode(next: ThreadFilterMode): void {
+    if (state.threadFilterMode === next) return;
+    state.threadFilterMode = next;
+    firePanel();
+  }
+
+  function setThreadSortMode(next: ThreadSortMode): void {
+    if (state.threadSortMode === next) return;
+    state.threadSortMode = next;
+    firePanel();
+  }
+
   const focusReplyEditorDeferred = () => {
     task.delay(0.02, () => replyEditor.Focus());
   };
@@ -302,6 +328,38 @@ export default plugin.defineWindow((ctx) => {
     return null;
   }
 
+  function recomputeProjectSummaryFromSnapshot(snap: ProjectSnapshot): void {
+    const idx = state.projects.findIndex((item) => item.id === snap.project.id);
+    if (idx === -1) return;
+    const prev = state.projects[idx];
+    if (!prev) return;
+    let waitingCount = 0;
+    let workingCount = 0;
+    let reviewCount = 0;
+    let maxUpdatedAt = prev.updatedAt;
+    for (const thread of snap.threads) {
+      if (thread.status === "waiting_on_you") waitingCount += 1;
+      else if (thread.status === "working") workingCount += 1;
+      else if (thread.status === "ready_for_review") reviewCount += 1;
+      if (thread.updatedAt > maxUpdatedAt) maxUpdatedAt = thread.updatedAt;
+    }
+    const nextSummary: ProjectSummary = {
+      ...prev,
+      name: snap.project.name,
+      goal: snap.project.goal,
+      pinned: snap.project.pinned,
+      paused: snap.project.paused,
+      ...(snap.project.icon !== undefined ? { icon: snap.project.icon } : {}),
+      ...(snap.project.color !== undefined ? { color: snap.project.color } : {}),
+      waitingCount,
+      workingCount,
+      reviewCount,
+      totalThreads: snap.threads.length,
+      updatedAt: maxUpdatedAt,
+    };
+    state.projects = state.projects.map((item, i) => (i === idx ? nextSummary : item));
+  }
+
   function applyThreadSnapshotUpdate(threadID: string, rawThread: unknown): void {
     if (typeof rawThread !== "object" || rawThread === null) return;
     for (const [projectId, snap] of maps.snapshotsByProject.entries()) {
@@ -322,7 +380,10 @@ export default plugin.defineWindow((ctx) => {
       const nextSnap: ProjectSnapshot = { project: snap.project, threads: nextThreads };
       maps.snapshotsByProject.set(projectId, nextSnap);
       maps.snapshotsBySession.set(nextSnap.project.coordinatorSessionID, nextSnap);
-      for (const item of nextThreads) maps.snapshotsBySession.set(item.sessionID, nextSnap);
+      for (const item of nextThreads) {
+        if (item.sessionID) maps.snapshotsBySession.set(item.sessionID, nextSnap);
+      }
+      recomputeProjectSummaryFromSnapshot(nextSnap);
       updateAppBadge();
       if (
         prev.status !== merged.status ||
@@ -335,6 +396,85 @@ export default plugin.defineWindow((ctx) => {
       }
       return;
     }
+  }
+
+  function applyIncrementalThreadPatch(
+    evProjectId: string | undefined,
+    evThreadId: string | undefined,
+    rawThread: unknown,
+  ): boolean {
+    if (typeof rawThread !== "object" || rawThread === null) return false;
+    const threadId = evThreadId ?? getString(rawThread, "id");
+    if (!threadId) return false;
+
+    const targetProjectId = evProjectId ?? getString(rawThread, "projectID");
+    let matchedProjectId: string | undefined;
+    let matchedSnap: ProjectSnapshot | undefined;
+    let matchedIdx = -1;
+
+    if (targetProjectId) {
+      const candidate = maps.snapshotsByProject.get(targetProjectId);
+      if (candidate) {
+        matchedProjectId = targetProjectId;
+        matchedSnap = candidate;
+        matchedIdx = candidate.threads.findIndex((t) => t.id === threadId);
+      }
+    }
+    if (!matchedSnap) {
+      for (const [projectId, snap] of maps.snapshotsByProject.entries()) {
+        const idx = snap.threads.findIndex((t) => t.id === threadId);
+        if (idx !== -1) {
+          matchedProjectId = projectId;
+          matchedSnap = snap;
+          matchedIdx = idx;
+          break;
+        }
+      }
+    }
+    if (!matchedSnap || !matchedProjectId) return false;
+
+    let nextThreads: ThreadRecord[];
+    let patchedThread: ThreadRecord;
+    let prevStatus: ThreadStatus | undefined;
+
+    if (matchedIdx !== -1) {
+      const prev = matchedSnap.threads[matchedIdx];
+      if (!prev) return false;
+      prevStatus = maps.lastKnownThreadStatuses.get(prev.id) ?? prev.status;
+      patchedThread = mergeThreadFromPayload(prev, rawThread);
+      nextThreads = matchedSnap.threads.map((t, i) => (i === matchedIdx ? patchedThread : t));
+    } else {
+      const parsed = parseThreadRecord(rawThread, matchedProjectId);
+      if (!parsed) return false;
+      prevStatus = maps.lastKnownThreadStatuses.get(parsed.id);
+      patchedThread = parsed;
+      nextThreads = [...matchedSnap.threads, parsed];
+      if (parsed.sessionID) {
+        Sessions.SetOwner(parsed.sessionID, { badge: matchedSnap.project.name, hideFromList: true });
+      }
+    }
+
+    maybeNotifyThreadTransition(
+      matchedSnap.project.name,
+      matchedSnap.project.coordinatorSessionID,
+      prevStatus,
+      patchedThread,
+      maps.initializedProjects.has(matchedProjectId),
+    );
+    maps.lastKnownThreadStatuses.set(patchedThread.id, patchedThread.status);
+
+    const nextSnap: ProjectSnapshot = { project: matchedSnap.project, threads: nextThreads };
+    maps.snapshotsByProject.set(matchedProjectId, nextSnap);
+    maps.snapshotsBySession.set(nextSnap.project.coordinatorSessionID, nextSnap);
+    for (const item of nextThreads) {
+      if (item.sessionID) maps.snapshotsBySession.set(item.sessionID, nextSnap);
+    }
+    recomputeProjectSummaryFromSnapshot(nextSnap);
+    updateAppBadge();
+    ensureLiveElapsedTicker();
+    firePanel();
+    fireSidebar();
+    return true;
   }
 
   function getOpenThreadForActiveProject(): ThreadRecord | null {
@@ -405,6 +545,8 @@ export default plugin.defineWindow((ctx) => {
     );
     state.settingsPinned = snap.project.pinned;
     state.settingsPaused = snap.project.paused;
+    state.settingsIcon = snap.project.icon ?? "folder";
+    state.settingsColor = snap.project.color ?? "";
     state.settingsCrossProject = Boolean(snap.project.allowCrossProjectMessaging);
     settingsVerifyCommandEditor.SetText(snap.project.verifyCommand ?? "");
     state.settingsAutoFixCi = Boolean(snap.project.autoFixCi);
@@ -518,6 +660,8 @@ export default plugin.defineWindow((ctx) => {
 
   function openNewProjectDialog(): void {
     state.selectedTemplateId = "blank";
+    state.newProjectIcon = "folder";
+    state.newProjectColor = "";
     nameEditor.SetText("");
     goalEditor.SetText("");
     directoryEditor.SetText("");
@@ -574,6 +718,11 @@ export default plugin.defineWindow((ctx) => {
     setListDensity,
     onResolveCollision: rpc.handleResolveCollision,
     onClearFilter: handleClearFilter,
+    getThreadFilterMode: () => state.threadFilterMode,
+    setThreadFilterMode,
+    getThreadSortMode: () => state.threadSortMode,
+    setThreadSortMode,
+    onReplyForm: rpc.handleReplyForm,
   };
 
   const contextViewCallbacks: ContextViewCallbacks = {
@@ -689,14 +838,14 @@ export default plugin.defineWindow((ctx) => {
     setListDensity,
     onResolveCollision: rpc.handleResolveCollision,
     onClearFilter: handleClearFilter,
+    getThreadFilterMode: () => state.threadFilterMode,
+    setThreadFilterMode,
+    getThreadSortMode: () => state.threadSortMode,
+    setThreadSortMode,
+    onReplyForm: rpc.handleReplyForm,
   };
 
-  // Event wiring
-  App.VisibilityChanged.Connect((visible) => { state.windowVisible = visible; });
-  Server.Connected.Connect((connected) => { if (connected) rpc.refreshAll(); });
-
-  Server.OnEvent("rpc.projects.", { allServers: true }).Connect((event) => {
-    const evProjectId = getString(event.data, "projectID");
+  function scheduleRpcRefresh(evProjectId?: string): void {
     if (evProjectId) pendingRpcProjectIds.add(evProjectId);
     if (rpcProjectsDebounceTask) rpcProjectsDebounceTask.cancel();
     rpcProjectsDebounceTask = task.delay(RPC_PROJECTS_DEBOUNCE_SEC, () => {
@@ -711,6 +860,20 @@ export default plugin.defineWindow((ctx) => {
         if (projectId !== activeProjectId) rpc.refreshBackgroundProject(projectId);
       }
     });
+  }
+
+  // Event wiring
+  App.VisibilityChanged.Connect((visible) => { state.windowVisible = visible; });
+  Server.Connected.Connect((connected) => { if (connected) rpc.refreshAll(); });
+
+  Server.OnEvent("rpc.projects.", { allServers: true }).Connect((event) => {
+    const evProjectId = getString(event.data, "projectID");
+    const evThreadId = getString(event.data, "threadID");
+    const rawThread = getProp(event.data, "thread");
+    if (applyIncrementalThreadPatch(evProjectId, evThreadId, rawThread)) {
+      return;
+    }
+    scheduleRpcRefresh(evProjectId);
   });
 
   Server.OnEvent("session.text.delta", { allServers: true }).Connect((event) => {
@@ -951,10 +1114,182 @@ export default plugin.defineWindow((ctx) => {
     setAutoFixCi: (value) => { state.settingsAutoFixCi = value; changed.Fire(); },
     getAutoEscalateTier: () => state.settingsAutoEscalateTier,
     setAutoEscalateTier: (value) => { state.settingsAutoEscalateTier = value; changed.Fire(); },
+    getProjectIcon: () => state.settingsIcon,
+    setProjectIcon: (value) => { state.settingsIcon = value; changed.Fire(); },
+    getProjectColor: () => state.settingsColor,
+    setProjectColor: (value) => { state.settingsColor = value; changed.Fire(); },
   });
   registerSidebarSlot(ctx, app, { onOpenMissionControl: openMissionControl });
   registerProjectHeaderSlot(ctx, app);
   registerMessageFooterSlot(ctx, app);
+
+  // Home screen pinned projects card grid
+  ctx.AddSlot({
+    id: "projects-home",
+    at: "home.main",
+    order: 5,
+    render: (view) => {
+      const sideVer = sidebarSignal.Version();
+      const projects = state.projects;
+      const pinnedProjects = projects.filter((p) => p.pinned);
+      const visibleProjects = pinnedProjects.length > 0 ? pinnedProjects : projects;
+      const heading = pinnedProjects.length > 0 ? "Proyectos fijados" : "Proyectos";
+      const digest = visibleProjects
+        .map(
+          (p) =>
+            `${p.id}:${p.name}:${p.icon ?? ""}:${p.color ?? ""}:${p.workingCount}:${p.waitingCount}:${p.paused ? 1 : 0}:${p.totalThreads}`,
+        )
+        .join(",");
+
+      return view.Memo(
+        "home-projects",
+        `${sideVer}:${digest}`,
+        () =>
+          ui.col({ w: "full", maxW: 760, px: 16, py: 12, gap: 10 }, [
+            ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
+              ui.row({ align: "center", gap: 6 }, [
+                ui.icon("folder", { size: 13, color: "icon-weak" }),
+                ui.text(heading, { size: 12, weight: "semibold", color: "text-muted" }),
+              ]),
+              ui.button({
+                text: "+ Nuevo proyecto",
+                size: "small",
+                variant: "outline",
+                onPress: view.Handler(openNewProjectDialog),
+              }),
+            ]),
+            ...(visibleProjects.length === 0
+              ? [
+                  ui.frame(
+                    {
+                      direction: "row",
+                      w: "full",
+                      px: 14,
+                      py: 12,
+                      radius: 8,
+                      fill: "surface-1",
+                      border: "border-weak",
+                      borderWidth: 1,
+                      align: "center",
+                      justify: "between",
+                      gap: 10,
+                    },
+                    [
+                      ui.col({ gap: 2, grow: 1, shrink: true, minW: 0 }, [
+                        ui.text("Empieza creando un proyecto", {
+                          size: 13,
+                          weight: "medium",
+                          color: "text-strong",
+                        }),
+                        ui.text(
+                          "Coordina hilos en paralelo con memoria compartida, contexto y diffs.",
+                          { size: 11, color: "text-weak", wrap: true },
+                        ),
+                      ]),
+                      ui.button({
+                        text: "Crear proyecto",
+                        icon: "plus",
+                        size: "small",
+                        variant: "primary",
+                        onPress: view.Handler(openNewProjectDialog),
+                      }),
+                    ],
+                  ),
+                ]
+              : [
+                  ui.row(
+                    {
+                      w: "full",
+                      cols: visibleProjects.length === 1 ? 1 : 2,
+                      gap: 8,
+                      wrap: true,
+                    },
+                    visibleProjects.map((project) => {
+                      const icon = resolveProjectIcon(project.icon);
+                      const color = resolveProjectColor(project.color, project.name);
+                      return ui.frame(
+                        {
+                          key: `home-project-${project.id}`,
+                          direction: "col",
+                          w: "full",
+                          px: 12,
+                          py: 10,
+                          gap: 6,
+                          radius: 8,
+                          fill: "surface-1",
+                          border: "border-weak",
+                          borderWidth: 1,
+                          hover: "surface-hover",
+                          press: "surface-press",
+                          cursor: "pointer",
+                          help: project.directory || project.name,
+                          onPress: view.Handler(() => openProject(project)),
+                        },
+                        [
+                          ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
+                            ui.row({ align: "center", gap: 7, grow: 1, shrink: true, minW: 0 }, [
+                              ui.icon(icon, { size: 14, color, shrink: false }),
+                              ui.text(project.name, {
+                                size: 13,
+                                weight: "medium",
+                                color: "text-strong",
+                                noWrap: true,
+                                truncate: true,
+                                grow: 1,
+                                shrink: true,
+                                minW: 0,
+                              }),
+                            ]),
+                            ui.row({ align: "center", gap: 5, shrink: false }, [
+                              ...(project.workingCount > 0
+                                ? [
+                                    ui.row({ align: "center", gap: 3 }, [
+                                      ui.loader({ size: 10 }),
+                                      ui.text(String(project.workingCount), {
+                                        size: 11,
+                                        color: "text-muted",
+                                        tabular: true,
+                                      }),
+                                    ]),
+                                  ]
+                                : []),
+                              ...(project.waitingCount > 0
+                                ? [
+                                    ui.badge({
+                                      text: `${project.waitingCount} esperando`,
+                                      variant: "warning",
+                                    }),
+                                  ]
+                                : []),
+                              ...(project.workingCount === 0 && project.waitingCount === 0
+                                ? [
+                                    ui.text(
+                                      project.paused ? "pausado" : `${project.totalThreads} hilos`,
+                                      TEXT_FAINT,
+                                    ),
+                                  ]
+                                : []),
+                            ]),
+                          ]),
+                          ...(project.goal
+                            ? [
+                                ui.text(project.goal, {
+                                  size: 11,
+                                  color: "text-weak",
+                                  noWrap: true,
+                                  truncate: true,
+                                }),
+                              ]
+                            : []),
+                        ],
+                      );
+                    }),
+                  ),
+                ]),
+          ]),
+      );
+    },
+  });
 
   // Mission Control panel
   ctx.AddPanel({
@@ -1070,7 +1405,7 @@ export default plugin.defineWindow((ctx) => {
 
       return view.Memo(
         "overview-panel",
-        `${props.sessionId}:${snap?.project.id ?? ""}:${state.activeTab}:${state.threadSubTab}:${activeSelectedId ?? ""}:${state.listDensity}:${previewKey}:${filterEditor.Version()}:${isThreadDetailOpen ? replyEditor.Version() : 0}:${panelVer}:${sideVer}:${timelineVer}:${isThreadDetailOpen ? state.timelineRevision : 0}:${state.modelsCatalogVersion}:${isThreadDetailOpen ? state.diffRevision : 0}:${isThreadDetailOpen ? Diff.Mode() : ""}:${workingTick}:${state.projects.length}:${state.loading}:${state.sendingReply}:${state.cleaningMode ?? ""}:${state.settingModelThreadId ?? ""}:${state.deletingThreadId ?? ""}:${state.removingContextId ?? ""}:${state.deletingAutomationId ?? ""}:${state.memoryBusyKey ?? ""}:${autoKey}:${maps.pendingPermissionBusy.size}:${state.rpcBlocked}:${state.lastError ?? ""}`,
+        `${props.sessionId}:${snap?.project.id ?? ""}:${state.activeTab}:${state.threadSubTab}:${activeSelectedId ?? ""}:${state.listDensity}:${state.threadFilterMode}:${state.threadSortMode}:${previewKey}:${filterEditor.Version()}:${isThreadDetailOpen ? replyEditor.Version() : 0}:${panelVer}:${sideVer}:${timelineVer}:${isThreadDetailOpen ? state.timelineRevision : 0}:${state.modelsCatalogVersion}:${isThreadDetailOpen ? state.diffRevision : 0}:${isThreadDetailOpen ? Diff.Mode() : ""}:${workingTick}:${state.projects.length}:${state.loading}:${state.sendingReply}:${state.cleaningMode ?? ""}:${state.settingModelThreadId ?? ""}:${state.deletingThreadId ?? ""}:${state.removingContextId ?? ""}:${state.deletingAutomationId ?? ""}:${state.memoryBusyKey ?? ""}:${autoKey}:${maps.pendingPermissionBusy.size}:${state.rpcBlocked}:${state.lastError ?? ""}`,
         () => {
           if (!snap) {
             return ui.col({ w: "full", h: "full", fill: "bg-base" }, [

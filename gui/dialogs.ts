@@ -9,6 +9,7 @@ import {
   unwrapRpc,
 } from "./helpers";
 import type { GuiMaps, GuiMutableState } from "./rpc-bridge";
+import { renderProjectAppearancePicker } from "./sidebar";
 import { PROJECT_TEMPLATES } from "./templates";
 import type { ProjectSnapshot } from "./types";
 
@@ -207,7 +208,7 @@ export function registerProjectDialogsAndMenus(
     render: (view) =>
       view.Memo(
         "new-project-dialog",
-        `${changed.Version()}:${state.selectedTemplateId}:${state.creatingProject}:${nameEditor.Version()}:${goalEditor.Version()}:${directoryEditor.Version()}:${instructionsEditor.Version()}`,
+        `${changed.Version()}:${state.selectedTemplateId}:${state.newProjectIcon}:${state.newProjectColor}:${state.creatingProject}:${nameEditor.Version()}:${goalEditor.Version()}:${directoryEditor.Version()}:${instructionsEditor.Version()}`,
         () => {
           const activeTemplate = PROJECT_TEMPLATES.find((t) => t.id === state.selectedTemplateId);
           return ui.col({ w: "full" }, [
@@ -258,6 +259,20 @@ export function registerProjectDialogsAndMenus(
                 ui.text("Nombre del proyecto", LABEL_FIELD),
                 ui.field({ key: "project-name", editor: nameEditor, placeholder: "Ej. ClipHub" }),
               ]),
+              renderProjectAppearancePicker(view, {
+                keyPrefix: "new-project",
+                selectedIcon: state.newProjectIcon,
+                selectedColor: state.newProjectColor,
+                projectName: nameEditor.Text().trim() || "proyecto",
+                onSelectIcon: (icon) => {
+                  state.newProjectIcon = icon;
+                  changed.Fire();
+                },
+                onSelectColor: (color) => {
+                  state.newProjectColor = state.newProjectColor === color ? "" : color;
+                  changed.Fire();
+                },
+              }),
               ui.col({ w: "full", gap: 4 }, [
                 ui.text("Objetivo principal (opcional)", LABEL_FIELD),
                 ui.field({
@@ -315,13 +330,31 @@ export function registerProjectDialogsAndMenus(
                       const goal = goalEditor.Text().trim();
                       const directory = directoryEditor.Text().trim();
                       const instructions = instructionsEditor.Text().trim();
-                      const res = await Server.RpcAsync<unknown>("projects", "createProject", {
+                      const icon = state.newProjectIcon.trim();
+                      const color = state.newProjectColor.trim();
+                      const createPayload: Record<string, unknown> = {
                         name,
                         ...(goal ? { goal } : {}),
                         ...(directory ? { directory } : {}),
                         ...(instructions ? { instructions } : {}),
                         pinned: true,
-                      });
+                        ...(icon ? { icon } : {}),
+                        ...(color ? { color } : {}),
+                      };
+                      let res = await Server.RpcAsync<unknown>(
+                        "projects",
+                        "createProject",
+                        createPayload,
+                      );
+                      if (!res.ok && res.status === 400 && (icon || color)) {
+                        res = await Server.RpcAsync<unknown>("projects", "createProject", {
+                          name,
+                          ...(goal ? { goal } : {}),
+                          ...(directory ? { directory } : {}),
+                          ...(instructions ? { instructions } : {}),
+                          pinned: true,
+                        });
+                      }
                       const rawSnap = getProp(unwrapRpc(res.json), "snapshot");
                       if (res.ok && isProjectSnapshot(rawSnap)) {
                         let finalSnap = rawSnap;

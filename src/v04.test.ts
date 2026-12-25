@@ -618,7 +618,7 @@ test("1. addContextItem y removeContextItem atómicos en ProjectStore y vía RPC
       await dispose();
     }
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -742,7 +742,7 @@ test("2. Resolución de modelo por tier con precedencia explícito > modelTiers[
       await dispose();
     }
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -857,7 +857,7 @@ test("3. getProjectUsage suma tokens y coste USD de coordinador + hilos y tolera
       await dispose();
     }
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -947,7 +947,7 @@ test("4. project_ask_decision crea formulario estructurado vía ctx.session.form
       await disposeUnsupported();
     }
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -1047,7 +1047,7 @@ test("5. project_message_project envía mensaje sintético si ambos permiten y b
       await dispose();
     }
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -1172,7 +1172,7 @@ test("6. listAutomations / createAutomation / deleteAutomation en modo activo, e
       await disposeError();
     }
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -1268,6 +1268,6 @@ test("7. Comandos /btw y /fork crean hilos nuevos en el proyecto actual y valida
       await dispose();
     }
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

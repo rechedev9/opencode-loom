@@ -127,7 +127,7 @@ test("ProjectStore persiste y rehidrata entre dos instancias sin dejar ficheros 
     assert.ok(files.includes("state.json"));
     assert.deepEqual(await listTmpFiles(stateDir), []);
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -206,7 +206,7 @@ test("listSummaries cuenta todos los contadores y ordena pinneados primero por u
     assert.equal(empty.reviewCount, 0);
     assert.equal(empty.totalThreads, 0);
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -260,7 +260,7 @@ test("upsertMemory reemplaza por key y ordena alfabéticamente", async () => {
     );
     assert.equal(missing, undefined);
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -297,7 +297,7 @@ test("removeMemory elimina la clave indicada y conserva el resto", async () => {
     const missingProject = await store.removeMemory("proj_missing", "alpha");
     assert.equal(missingProject, undefined);
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -343,7 +343,7 @@ test("addArtifact antepone nuevos artefactos y deduplica por id", async () => {
     const missing = await store.addArtifact("proj_missing", makeArtifact("art_x", "X"));
     assert.equal(missing, undefined);
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -370,7 +370,7 @@ test("deleteProject elimina sus hilos sin tocar otros proyectos", async () => {
     assert.equal((await store.listThreads("proj_b")).length, 1);
     assert.equal((await store.listThreads("proj_b"))[0].id, "thr_b1");
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -445,6 +445,6 @@ test("operaciones concurrentes mantienen el JSON íntegro sin perder entradas", 
 
     assert.deepEqual(await listTmpFiles(dir), []);
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

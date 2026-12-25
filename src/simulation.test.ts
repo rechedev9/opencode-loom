@@ -385,6 +385,6 @@ test("deterministic multi-project simulation: DAGs, maxConcurrentThreads, 429, c
     }
   } finally {
     await cleanup?.();
-    await fs.rm(tmpDir, { recursive: true, force: true });
+    await fs.rm(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

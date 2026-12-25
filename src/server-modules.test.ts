@@ -149,7 +149,7 @@ test("server-helpers: createGitWorktree y removeCleanGitWorktree gestionan workt
     const cleanRemoved = await removeCleanGitWorktree(repoDir, wtDir);
     assert.equal(cleanRemoved, true);
   } finally {
-    await fs.rm(baseDir, { recursive: true, force: true });
+    await fs.rm(baseDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 

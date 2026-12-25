@@ -595,7 +595,7 @@ test("multi-workspace: solo la instancia dueña de la carpeta procesa eventos y 
       await disposeBeta();
     }
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -659,7 +659,7 @@ test("sendToThread recrea automáticamente la sesión worker si ctx.session.prom
       await dispose();
     }
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -748,7 +748,7 @@ test("getThreadTimeline devuelve todos, activeStep y maneja sessionMissing sin l
       await dispose();
     }
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -818,7 +818,7 @@ test("setThreadModel cambia modelo en sesión y persiste en ThreadRecord incluso
       await dispose();
     }
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });
 
@@ -843,6 +843,6 @@ test("stopThread no devuelve error si la sesión ya no existe", async () => {
       await dispose();
     }
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

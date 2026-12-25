@@ -1,11 +1,6 @@
 import ui from "@opencode/ui";
-import {
-  LABEL_MUTED,
-  PROJECT_COLOR_CHOICES,
-  PROJECT_ICON_CHOICES,
-  getProjectFolderColor,
-  renderEmptyState,
-} from "./helpers";
+import { LABEL_MUTED, PROJECT_COLOR_CHOICES, PROJECT_ICON_CHOICES, getProjectFolderColor } from "./constants";
+import { renderEmptyState } from "./format";
 import type { ProjectSummary, ProjectsApp } from "./types";
 
 export function resolveProjectIcon(icon: string | undefined): BuiltinIconName {

@@ -1,5 +1,5 @@
 import ui from "@opencode/ui";
-import { TEXT_FAINT, TEXT_HINT } from "./helpers";
+import { TEXT_FAINT, TEXT_HINT } from "./constants";
 import type { ArtifactPreviewCallbacks, ArtifactPreviewState } from "./types";
 
 export type { ArtifactPreviewCallbacks, ArtifactPreviewState };

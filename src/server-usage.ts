@@ -86,6 +86,7 @@ export interface QueuedThreadNotification {
   readonly details?: string;
   readonly branch?: string;
   readonly prUrl?: string;
+  readonly otherThreadID?: string;
   readonly queuedAt?: number;
 }
 
@@ -102,6 +103,9 @@ export interface ThreadNotificationBatcherOptions {
   readonly maxBatchSize?: number;
   readonly now?: () => number;
   readonly onFlush: (batch: FlushedNotificationBatch) => Promise<void> | void;
+  readonly shouldDeliver?: (
+    notification: QueuedThreadNotification,
+  ) => Promise<boolean> | boolean;
   readonly onError?: (error: unknown, batch: FlushedNotificationBatch) => void;
 }
 
@@ -182,6 +186,9 @@ export class ThreadNotificationBatcher {
   readonly #maxBatchSize: number;
   readonly #now: () => number;
   readonly #onFlush: (batch: FlushedNotificationBatch) => Promise<void> | void;
+  readonly #shouldDeliver?: (
+    notification: QueuedThreadNotification,
+  ) => Promise<boolean> | boolean;
   readonly #onError?: (error: unknown, batch: FlushedNotificationBatch) => void;
   readonly #buckets = new Map<string, PendingProjectBucket>();
   readonly #inFlight = new Set<Promise<void>>();
@@ -200,6 +207,7 @@ export class ThreadNotificationBatcher {
         : DEFAULT_MAX_BATCH_SIZE;
     this.#now = options.now ?? (() => Date.now());
     this.#onFlush = options.onFlush;
+    this.#shouldDeliver = options.shouldDeliver;
     this.#onError = options.onError;
   }
 
@@ -264,7 +272,14 @@ export class ThreadNotificationBatcher {
     }
     this.#buckets.delete(projectID);
 
-    const items = [...bucket.byThreadID.values()];
+    const items: QueuedThreadNotification[] = [];
+    for (const candidate of bucket.byThreadID.values()) {
+      if (this.#shouldDeliver !== undefined) {
+        const deliverable = await this.#shouldDeliver(candidate);
+        if (!deliverable) continue;
+      }
+      items.push(candidate);
+    }
     if (items.length === 0) return false;
 
     const batch = formatBatchedCoordinatorNotification(

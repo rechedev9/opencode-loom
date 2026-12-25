@@ -1,12 +1,7 @@
 import ui from "@opencode/ui";
-import {
-  LABEL_FIELD,
-  LABEL_MUTED,
-  TEXT_FAINT,
-  TEXT_HINT,
-  contextItemIcon,
-  formatModelRef,
-} from "./helpers";
+import { LABEL_FIELD, LABEL_MUTED, TEXT_FAINT, TEXT_HINT } from "./constants";
+import { contextItemIcon } from "./format";
+import { formatModelRef } from "./parsers";
 import type {
   ArtifactRecord,
   ContextItemAddKind,

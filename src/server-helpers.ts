@@ -11,6 +11,7 @@ const execAsync = promisify(exec);
 const execFileAsync = promisify(execFile);
 
 export const PR_URL_PATTERN = /https:\/\/github\.com\/[^/\s]+\/[^/\s]+\/pull\/(\d+)/;
+const GH_PR_COMMAND_PATTERN = /(?:^|[;&|\r\n])\s*gh\s+pr\s+(?:create|view)\b/i;
 export const DEFAULT_VERIFY_TIMEOUT_MS = 120 * 1000;
 export const MAX_VERIFY_ERROR_CHARS = 4000;
 
@@ -179,6 +180,19 @@ export function extractPrUrlFromText(text: string): ExtractedPrLink | undefined 
   const prNumber = Number(match[1]);
   if (!Number.isFinite(prNumber) || prNumber <= 0) return undefined;
   return { prUrl, prNumber };
+}
+
+export function isGhPrDetectionCommand(command: string | undefined): boolean {
+  if (!command) return false;
+  return GH_PR_COMMAND_PATTERN.test(command.trim());
+}
+
+export function extractPrUrlFromGhCommandOutput(
+  command: string | undefined,
+  outputText: string,
+): ExtractedPrLink | undefined {
+  if (!isGhPrDetectionCommand(command)) return undefined;
+  return extractPrUrlFromText(outputText);
 }
 
 export function extractSessionID(event: unknown): string | undefined {

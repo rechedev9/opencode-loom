@@ -2,6 +2,25 @@
 
 All notable changes to `opencode-loom` are documented in this file.
 
+## [0.10.0] - 2026-12-25
+
+### Added
+- **Permanent 1000-line module gate (`src/file-length.test.ts`):** every non-test `src/*.ts` and `gui/*.ts` file is scanned and the test fails if any file exceeds 1000 lines, with no exception list. Keeps future changes from regrowing the extracted modules.
+- **Regression tests (`src/v010.test.ts`, 6 tests):** covers the `gh pr` command gate and verified-PR persistence, `project_report_status` verification, resolved-thread notification suppression (immediate, batched, collision), and resolved-thread event immutability.
+
+### Changed
+- **Server modularization:** `src/index.ts` (1525 → 664 lines) and `src/rpc-handlers.ts` (1240 → 77 lines) were split without touching `src/rpc.ts` (998 lines):
+  - `src/plugin-helpers.ts` — model refs, locations, automation mapping, rate-limit and tool-text helpers, active thread counting, worktree creation.
+  - `src/thread-runtime.ts` — `ThreadRuntimeState` and `createThreadRuntime` thread lifecycle operations.
+  - `src/project-runtime.ts` — `createProjectRuntime` project CRUD, PR refresh, usage, and overview operations.
+  - `src/notify.ts` — `createCoordinatorNotifier` with cooldown, resolved-thread filtering, and notification batching.
+  - `src/events.ts` — `createEventHandler` typed event loop (transitions, auto-resolve, verification, escalation).
+  - `src/rpc-handlers-deps.ts` — shared RPC deps and parsers; `src/rpc-handlers-threads.ts` and `src/rpc-handlers-projects.ts` — thread/project RPC handlers; `src/rpc-handlers.ts` remains a thin strict-JSON registration wrapper.
+- **GUI modularization:** replaced `gui/helpers.ts` with focused Psychoscript-safe modules: `gui/constants.ts` (constants and icon/color choices), `gui/parsers.ts` (safe accessors and payload parsing), `gui/format.ts` (formatting/status helpers), `gui/init-commands.ts`, `gui/init-events.ts`, `gui/init-slots.ts`, `gui/rpc-actions-settings.ts`, `gui/rpc-actions-threads.ts`, `gui/thread-cards.ts`, `gui/thread-changes.ts`, and `gui/thread-list-toolbar.ts`, slimming `gui/init.ts`, `gui/rpc-bridge.ts`, `gui/thread-list.ts`, and `gui/thread-detail.ts`.
+- **PR detection hardening:** a thread PR is only registered when it comes from `gh pr create` / `gh pr view` output of that thread's shell tool or from `project_report_status`, and is validated with `fetchPrInfo` before persisting; URLs found in arbitrary files, tests, or unverifiable `gh` results are discarded.
+- **Resolved threads stay silent:** `notifyCoordinator` and `ThreadNotificationBatcher` re-read the target thread (and collision counterpart) and drop notifications for `resolved` threads; events for resolved threads no longer revive them.
+- **Version & docs:** bumped `package.json` and `gui/plugin.toml` to `0.10.0`; suite now **115 tests** (`src/v010.test.ts` + `src/file-length.test.ts`), documented in `CHANGELOG.md`, `docs/architecture.md`, and `AGENTS.md`.
+
 ## [0.9.0] - 2026-12-24
 
 ### Added

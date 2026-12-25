@@ -1,13 +1,6 @@
 import ui from "@opencode/ui";
-import {
-  LABEL_FIELD,
-  TEXT_FAINT,
-  getProp,
-  getString,
-  isProjectSnapshot,
-  isProjectSummaryList,
-  unwrapRpc,
-} from "./helpers";
+import { LABEL_FIELD, TEXT_FAINT } from "./constants";
+import { getProp, getString, isProjectSnapshot, isProjectSummaryList, unwrapRpc } from "./parsers";
 import type { GuiMaps, GuiMutableState } from "./rpc-bridge";
 import { renderProjectAppearancePicker } from "./sidebar";
 import { PROJECT_TEMPLATES } from "./templates";

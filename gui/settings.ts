@@ -1,12 +1,6 @@
 import ui from "@opencode/ui";
-import {
-  LABEL_FIELD,
-  LABEL_MUTED,
-  TEXT_FAINT,
-  TEXT_HINT,
-  formatCost,
-  formatTokens,
-} from "./helpers";
+import { LABEL_FIELD, LABEL_MUTED, TEXT_FAINT, TEXT_HINT } from "./constants";
+import { formatCost, formatTokens } from "./format";
 import { renderProjectAppearancePicker } from "./sidebar";
 import type { ProjectSnapshot, ProjectUsageSummary, ProjectsApp } from "./types";
 

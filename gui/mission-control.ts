@@ -1,12 +1,6 @@
 import ui from "@opencode/ui";
-import {
-  LABEL_MUTED,
-  TEXT_FAINT,
-  TEXT_HINT,
-  formatPrBadgeText,
-  formatRelativeTime,
-  statusIcon,
-} from "./helpers";
+import { LABEL_MUTED, TEXT_FAINT, TEXT_HINT } from "./constants";
+import { formatPrBadgeText, formatRelativeTime, statusIcon } from "./format";
 import type {
   AttentionThreadItem,
   MissionControlCallbacks,

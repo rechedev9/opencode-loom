@@ -1,33 +1,17 @@
 import ui from "@opencode/ui";
-import {
-  GROUP_ORDER,
-  LABEL_FIELD,
-  LABEL_MUTED,
-  extractPendingForms,
-  extractPendingPermissions,
-  formatCountdown,
-  formatModelRef,
-  formatQueuedLabel,
-  formatRelativeTime,
-  formatSnoozedUntilLabel,
-  getPrStatusColor,
-  isModelTier,
-  mergePendingForms,
-  mergePermissions,
-  renderEmptyState,
-  statusIcon,
-} from "./helpers";
-import { renderFormCard, renderPermissionCard } from "./thread-detail";
+import { GROUP_ORDER, LABEL_FIELD, LABEL_MUTED } from "./constants";
+import { formatCountdown, formatQueuedLabel, formatRelativeTime, formatSnoozedUntilLabel, getPrStatusColor, renderEmptyState, statusIcon } from "./format";
+import { formatModelRef, extractPendingForms, extractPendingPermissions, isModelTier, mergePendingForms, mergePermissions } from "./parsers";
+import { filterModeLabel, matchesThreadFilter, renderCompactPrBadge, renderPrListIndicator, sortModeLabel, sortThreads } from "./thread-list-toolbar";
+import { renderFormCard, renderPermissionCard } from "./thread-cards";
 import type {
   ListDensity,
   ModelTier,
   ProjectSnapshot,
   ProjectsApp,
   ThreadFilterMode,
-  ThreadPrInfo,
   ThreadRecord,
   ThreadSortMode,
-  ThreadStatus,
   ThreadViewActions,
 } from "./types";
 
@@ -35,119 +19,6 @@ const expandedGroups = new Set<string>();
 const expandedArtifacts = new Set<string>();
 let localFilterMode: ThreadFilterMode = "all";
 let localSortMode: ThreadSortMode = "recent";
-
-function filterModeLabel(mode: ThreadFilterMode): string {
-  if (mode === "waiting") return "Esperando";
-  if (mode === "working") return "Trabajando";
-  if (mode === "pr") return "Con PR";
-  if (mode === "collisions") return "Colisiones";
-  return "Todos";
-}
-
-function sortModeLabel(mode: ThreadSortMode): string {
-  if (mode === "priority") return "Prioridad";
-  if (mode === "oldest") return "Más antiguos";
-  return "Recientes";
-}
-
-function matchesThreadFilter(thread: ThreadRecord, mode: ThreadFilterMode): boolean {
-  if (mode === "waiting") return thread.status === "waiting_on_you";
-  if (mode === "working") return thread.status === "working" || thread.status === "landing";
-  if (mode === "pr") {
-    return Boolean(thread.prNumber !== undefined || thread.prUrl || thread.prInfo);
-  }
-  if (mode === "collisions") {
-    return Boolean(thread.collisions && thread.collisions.length > 0);
-  }
-  return true;
-}
-
-function statusSortRank(status: ThreadStatus): number {
-  if (status === "waiting_on_you") return 0;
-  if (status === "ready_for_review") return 1;
-  if (status === "working") return 2;
-  if (status === "landing") return 3;
-  if (status === "queued") return 4;
-  if (status === "idle") return 5;
-  if (status === "snoozed") return 6;
-  return 7;
-}
-
-function sortThreads(threads: ThreadRecord[], mode: ThreadSortMode): ThreadRecord[] {
-  const copy = [...threads];
-  copy.sort((a, b) => {
-    if (mode === "oldest") {
-      return a.updatedAt - b.updatedAt;
-    }
-    if (mode === "priority") {
-      const rankDiff = statusSortRank(a.status) - statusSortRank(b.status);
-      if (rankDiff !== 0) return rankDiff;
-    }
-    return b.updatedAt - a.updatedAt;
-  });
-  return copy;
-}
-
-function renderCompactPrBadge(prLabel: string, prInfo?: ThreadPrInfo): UiNode {
-  let variant: "neutral" | "accent" | "subtle" | "warning" | "danger" | "success" = "success";
-  let icon: IconName | undefined;
-  if (prInfo) {
-    if (prInfo.state === "MERGED" || prInfo.state === "CLOSED") {
-      variant = "subtle";
-    } else if (prInfo.checkStatus === "failing") {
-      variant = "danger";
-      icon = "circle-exclamation";
-    } else if (prInfo.checkStatus === "pending") {
-      variant = "warning";
-      icon = "clock";
-    } else {
-      variant = "success";
-      if (prInfo.checkStatus === "passing") {
-        icon = "circle-check";
-      }
-    }
-  }
-  return ui.badge({
-    text: prLabel,
-    variant,
-    ...(icon ? { icon } : {}),
-    mono: true,
-  });
-}
-
-function renderPrListIndicator(prInfo?: ThreadPrInfo): UiNode[] {
-  if (!prInfo) return [];
-  if (prInfo.state === "MERGED") {
-    return [
-      ui.text("merged", {
-        size: 10,
-        color: "avatar-purple",
-        mono: true,
-        noWrap: true,
-      }),
-    ];
-  }
-  if (prInfo.state === "CLOSED") {
-    return [
-      ui.text("cerrada", {
-        size: 10,
-        color: "text-muted",
-        mono: true,
-        noWrap: true,
-      }),
-    ];
-  }
-  if (prInfo.checkStatus === "passing") {
-    return [ui.icon("circle-check", { size: 11, tone: "success" })];
-  }
-  if (prInfo.checkStatus === "failing") {
-    return [ui.icon("circle-exclamation", { size: 11, tone: "danger" })];
-  }
-  if (prInfo.checkStatus === "pending") {
-    return [ui.icon("clock", { size: 11, tone: "warning" })];
-  }
-  return [];
-}
 
 function renderArtifactsCollapse(
   view: View,

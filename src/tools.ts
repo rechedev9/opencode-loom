@@ -22,6 +22,7 @@ import type {
   ModelTier,
   ProjectAutomationInfo,
   ProjectRecord,
+  ThreadPrInfo,
   ThreadRecord,
   WorkspaceOverview,
 } from "./types.ts";
@@ -84,7 +85,7 @@ export interface ProjectToolsDeps {
     thread: ThreadRecord,
     headline: string,
     details?: string,
-    options?: { deduplicate?: boolean },
+    options?: { deduplicate?: boolean; otherThreadID?: string },
   ) => Promise<boolean>;
   readonly clearCollisionsWithThread: (
     projectID: string,
@@ -92,6 +93,7 @@ export interface ProjectToolsDeps {
   ) => Promise<void>;
   readonly drainProjectQueue: (projectID: string) => Promise<ThreadRecord[]>;
   readonly setStepStartedAt: (threadID: string, timestamp: number) => void;
+  readonly fetchPrInfo?: (repoDir: string, prRef: string) => Promise<ThreadPrInfo | undefined>;
 }
 
 interface ParsedDecisionOption {
@@ -323,11 +325,18 @@ export function registerProjectTools(
         if (!found) return { content: "Current session is not a tracked project thread." };
 
         const requestedStatus = parseThreadStatus(readString(rawInput, "status"));
-        const prUrl = readString(rawInput, "prUrl");
+        const rawPrUrl = readString(rawInput, "prUrl");
         const summary = readString(rawInput, "summary");
         const waitingReason = readString(rawInput, "waitingReason");
         const notifyFlag = readBool(rawInput, "notifyCoordinator");
-        const extractedPr = prUrl ? extractPrUrlFromText(prUrl) : undefined;
+        const extractedPr = rawPrUrl?.trim() ? extractPrUrlFromText(rawPrUrl) : undefined;
+        let acceptedPr = extractedPr;
+        if (acceptedPr && deps.fetchPrInfo) {
+          const verified = await deps
+            .fetchPrInfo(found.worktreeDirectory ?? found.directory, acceptedPr.prUrl)
+            .catch(() => undefined);
+          if (!verified) acceptedPr = undefined;
+        }
 
         const updated = await store.mutateThread(found.id, (current) => {
           const nextStatus = requestedStatus ?? current.status;
@@ -337,8 +346,9 @@ export function registerProjectTools(
             subtitle: subtitle.trim().slice(0, 120),
             waitingReason:
               waitingReason?.trim() || (nextStatus === "waiting_on_you" ? current.waitingReason : undefined),
-            prUrl: prUrl?.trim() || current.prUrl,
-            prNumber: extractedPr ? extractedPr.prNumber : current.prNumber,
+            ...(acceptedPr
+              ? { prUrl: acceptedPr.prUrl, prNumber: acceptedPr.prNumber }
+              : {}),
             lastReportedSummary: summary?.trim() || current.lastReportedSummary,
             updatedAt: nowMs(),
           };

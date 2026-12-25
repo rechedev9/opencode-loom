@@ -1,104 +1,24 @@
-import ui from "@opencode/ui";
 import type {
   ActiveStepInfo,
   AttentionThreadItem,
   AutomationItem,
-  AutomationsState,
-  ContextItem,
   FileCollisionWarning,
-  GroupSpec,
   ModelTier,
-  ModelTiersConfig,
   PendingFormInfo,
   PendingPermission,
   PrCheckStatus,
   ProjectSnapshot,
   ProjectSummary,
-  ProjectUsageState,
   ProjectUsageSummary,
   ThreadPrInfo,
   ThreadRecord,
   ThreadStatus,
-  ThreadTimelineState,
   ThreadUsageEntry,
   TimelineMessage,
   TimelineTodo,
   TodoStatus,
   WorkspaceOverview,
 } from "./types";
-
-export const GROUP_ORDER: GroupSpec[] = [
-  { status: "waiting_on_you", label: "Esperando tu respuesta", defaultOpen: true },
-  { status: "ready_for_review", label: "Listos para revisar", defaultOpen: true },
-  { status: "working", label: "Trabajando", defaultOpen: true },
-  { status: "landing", label: "Integrando", defaultOpen: true },
-  { status: "queued", label: "En cola", defaultOpen: true },
-  { status: "idle", label: "Sin actividad", defaultOpen: true },
-  { status: "snoozed", label: "Pospuestos", defaultOpen: false },
-  { status: "resolved", label: "Resuelto", defaultOpen: false },
-];
-
-const PROJECT_FOLDER_COLORS: readonly SemanticToken[] = [
-  "avatar-orange",
-  "avatar-blue",
-  "avatar-pink",
-  "avatar-green",
-  "avatar-purple",
-];
-
-export const PROJECT_ICON_CHOICES: readonly { icon: BuiltinIconName; label: string }[] = [
-  { icon: "folder", label: "Carpeta" },
-  { icon: "code", label: "Código" },
-  { icon: "terminal", label: "Terminal" },
-  { icon: "globe", label: "Web" },
-  { icon: "cube", label: "Paquete" },
-  { icon: "branch", label: "Rama" },
-  { icon: "server", label: "Servidor" },
-  { icon: "flask", label: "Experimento" },
-  { icon: "brain", label: "IA" },
-  { icon: "shield", label: "Seguridad" },
-  { icon: "window-analytics", label: "Analítica" },
-  { icon: "monitor", label: "App" },
-  { icon: "extensions", label: "Plugin" },
-  { icon: "workspace", label: "Workspace" },
-  { icon: "mcp", label: "MCP" },
-  { icon: "graduation-cap", label: "Estudio" },
-];
-
-export const PROJECT_COLOR_CHOICES: readonly { color: SemanticToken; label: string }[] = [
-  { color: "avatar-orange", label: "Naranja" },
-  { color: "avatar-yellow", label: "Amarillo" },
-  { color: "avatar-cyan", label: "Cian" },
-  { color: "avatar-green", label: "Verde" },
-  { color: "avatar-red", label: "Rojo" },
-  { color: "avatar-pink", label: "Rosa" },
-  { color: "avatar-blue", label: "Azul" },
-  { color: "avatar-purple", label: "Morado" },
-];
-
-export function getProjectFolderColor(name: string): SemanticToken {
-  const normalized = name.trim().toLowerCase();
-  let hash = 2166136261;
-  for (let i = 0; i < normalized.length; i += 1) {
-    hash ^= normalized.charCodeAt(i);
-    hash = Math.imul(hash, 16777619);
-  }
-  const idx = (hash >>> 0) % PROJECT_FOLDER_COLORS.length;
-  return PROJECT_FOLDER_COLORS[idx] ?? "avatar-blue";
-}
-
-export const LABEL_MUTED: UiTextProps = Object.freeze({
-  size: 11,
-  weight: "semibold",
-  color: "text-muted",
-});
-export const LABEL_FIELD: UiTextProps = Object.freeze({
-  size: 12,
-  weight: "medium",
-  color: "text-strong",
-});
-export const TEXT_HINT: UiTextProps = Object.freeze({ size: 11, color: "text-weak" });
-export const TEXT_FAINT: UiTextProps = Object.freeze({ size: 11, color: "text-weaker" });
 
 // Safe object accessors compatible with Psychoscript (zero Reflect, zero casts, zero !).
 export function getProp(obj: unknown, key: string): unknown {
@@ -176,106 +96,63 @@ export function formatModelRef(value: unknown): string {
   return variant ? `${providerID}/${modelID}#${variant}` : `${providerID}/${modelID}`;
 }
 
-export function parseModelTiers(value: unknown): ModelTiersConfig {
-  if (typeof value !== "object" || value === null) return {};
-  const fast = formatModelRef(getProp(value, "fast"));
-  const standard = formatModelRef(getProp(value, "standard"));
-  const heavy = formatModelRef(getProp(value, "heavy"));
+export function parsePrCheckStatus(value: unknown): PrCheckStatus {
+  if (typeof value !== "string") return "unknown";
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "passing" || normalized === "success" || normalized === "pass") {
+    return "passing";
+  }
+  if (
+    normalized === "failing" ||
+    normalized === "failure" ||
+    normalized === "failed" ||
+    normalized === "error"
+  ) {
+    return "failing";
+  }
+  if (
+    normalized === "pending" ||
+    normalized === "queued" ||
+    normalized === "in_progress"
+  ) {
+    return "pending";
+  }
+  return "unknown";
+}
+
+export function parsePrInfo(raw: unknown): ThreadPrInfo | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  const rawState = getString(raw, "state");
+  if (!rawState) return undefined;
+  const upperState = rawState.trim().toUpperCase();
+  let state: "OPEN" | "MERGED" | "CLOSED" | undefined;
+  if (upperState === "OPEN") {
+    state = "OPEN";
+  } else if (upperState === "MERGED") {
+    state = "MERGED";
+  } else if (upperState === "CLOSED") {
+    state = "CLOSED";
+  }
+  if (!state) return undefined;
+
+  const checkStatus = parsePrCheckStatus(getProp(raw, "checkStatus"));
+  const reviewDecision = getString(raw, "reviewDecision");
+  const mergeQueue = getBool(raw, "mergeQueue");
+  const title = getString(raw, "title");
+  const headSha = getString(raw, "headSha");
+  const failingChecks = parseStringArray(getProp(raw, "failingChecks"));
+  const checkedAt = getNumber(raw, "checkedAt") ?? 0;
+
   return {
-    fast: fast || undefined,
-    standard: standard || undefined,
-    heavy: heavy || undefined,
+    state,
+    checkStatus,
+    ...(reviewDecision !== undefined ? { reviewDecision } : {}),
+    ...(mergeQueue !== undefined ? { mergeQueue } : {}),
+    ...(title !== undefined ? { title } : {}),
+    ...(headSha !== undefined ? { headSha } : {}),
+    ...(failingChecks !== undefined && failingChecks.length > 0 ? { failingChecks } : {}),
+    checkedAt,
   };
-}
-
-export function formatShortModelName(modelRef: string, catalog: ModelEntry[]): string {
-  const trimmed = modelRef.trim();
-  if (!trimmed) return "Modelo predeterminado";
-  const hashIdx = trimmed.indexOf("#");
-  const baseRef = hashIdx > 0 ? trimmed.slice(0, hashIdx) : trimmed;
-  const variant = hashIdx > 0 ? trimmed.slice(hashIdx + 1) : "";
-  const slashIdx = baseRef.indexOf("/");
-  if (slashIdx > 0 && slashIdx < baseRef.length - 1) {
-    const providerId = baseRef.slice(0, slashIdx);
-    const modelId = baseRef.slice(slashIdx + 1);
-    const match = catalog.find(
-      (entry) => entry.providerId === providerId && entry.modelId === modelId,
-    );
-    const label = match && match.name ? match.name : modelId;
-    return variant ? `${label} · ${variant}` : label;
-  }
-  return trimmed;
-}
-
-export function formatRelativeTime(timestamp: number): string {
-  const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
-  if (diffSec < 60) return "ahora";
-  const diffMin = Math.floor(diffSec / 60);
-  if (diffMin < 60) return `${diffMin}m`;
-  const diffHours = Math.floor(diffMin / 60);
-  if (diffHours < 24) return `${diffHours}h`;
-  return `${Math.floor(diffHours / 24)}d`;
-}
-
-export function formatDayTimeHeader(timestamp: number): string {
-  if (!Number.isFinite(timestamp) || timestamp <= 0) return "";
-  const date = new Date(timestamp);
-  if (!Number.isFinite(date.getTime())) return "";
-  const pad2 = (n: number): string => (n < 10 ? `0${n}` : String(n));
-  const timeStr = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
-  const now = new Date();
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const targetStart = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-  const diffDays = Math.round((todayStart - targetStart) / 86_400_000);
-  if (diffDays === 0) return `Hoy a las ${timeStr}`;
-  if (diffDays === 1) return `Ayer a las ${timeStr}`;
-  if (date.getFullYear() === now.getFullYear()) {
-    return `${pad2(date.getDate())}/${pad2(date.getMonth() + 1)} a las ${timeStr}`;
-  }
-  return `${pad2(date.getDate())}/${pad2(date.getMonth() + 1)}/${date.getFullYear()} a las ${timeStr}`;
-}
-
-export function formatElapsedTime(timestamp: number): string {
-  const diffSec = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
-  if (diffSec < 60) return `${diffSec}s`;
-  const mins = Math.floor(diffSec / 60);
-  const secs = diffSec % 60;
-  if (mins < 60) return `${mins}m ${secs < 10 ? `0${secs}` : String(secs)}s`;
-  const hours = Math.floor(mins / 60);
-  const remMins = mins % 60;
-  return `${hours}h ${remMins < 10 ? `0${remMins}` : String(remMins)}m`;
-}
-
-export function formatCountdown(untilTimestamp: number): string {
-  if (!Number.isFinite(untilTimestamp)) return "";
-  const diffMs = untilTimestamp - Date.now();
-  if (diffMs <= 0) return "ahora";
-  const totalSec = Math.ceil(diffMs / 1000);
-  if (totalSec < 60) return `${totalSec}s`;
-  const totalMin = Math.floor(totalSec / 60);
-  if (totalMin < 60) return `${totalMin}m`;
-  const hours = Math.floor(totalMin / 60);
-  const remMins = totalMin % 60;
-  if (hours < 24) {
-    return remMins > 0 ? `${hours}h ${remMins}m` : `${hours}h`;
-  }
-  const days = Math.floor(hours / 24);
-  const remHours = hours % 24;
-  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
-}
-
-export function formatTokens(count: number): string {
-  const n = Math.max(0, Math.round(count));
-  if (n < 1000) return String(n);
-  if (n < 1_000_000) return `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k`;
-  return `${(n / 1_000_000).toFixed(2)}M`;
-}
-
-export function formatCost(usd: number): string {
-  const safe = Math.max(0, Number.isFinite(usd) ? usd : 0);
-  if (safe === 0) return "$0.00";
-  if (safe < 0.01) return `$${safe.toFixed(4)}`;
-  return `$${safe.toFixed(2)}`;
 }
 
 export function parseSinglePermission(raw: unknown): PendingPermission | null {
@@ -666,125 +543,6 @@ export function extractEventSessionId(event: ServerEvent<unknown>): string | und
     getString(session, "id") ??
     getString(data, "id")
   );
-}
-
-export function parsePrCheckStatus(value: unknown): PrCheckStatus {
-  if (typeof value !== "string") return "unknown";
-  const normalized = value.trim().toLowerCase();
-  if (normalized === "passing" || normalized === "success" || normalized === "pass") {
-    return "passing";
-  }
-  if (
-    normalized === "failing" ||
-    normalized === "failure" ||
-    normalized === "failed" ||
-    normalized === "error"
-  ) {
-    return "failing";
-  }
-  if (
-    normalized === "pending" ||
-    normalized === "queued" ||
-    normalized === "in_progress"
-  ) {
-    return "pending";
-  }
-  return "unknown";
-}
-
-export function parsePrInfo(raw: unknown): ThreadPrInfo | undefined {
-  if (typeof raw !== "object" || raw === null) return undefined;
-  const rawState = getString(raw, "state");
-  if (!rawState) return undefined;
-  const upperState = rawState.trim().toUpperCase();
-  let state: "OPEN" | "MERGED" | "CLOSED" | undefined;
-  if (upperState === "OPEN") {
-    state = "OPEN";
-  } else if (upperState === "MERGED") {
-    state = "MERGED";
-  } else if (upperState === "CLOSED") {
-    state = "CLOSED";
-  }
-  if (!state) return undefined;
-
-  const checkStatus = parsePrCheckStatus(getProp(raw, "checkStatus"));
-  const reviewDecision = getString(raw, "reviewDecision");
-  const mergeQueue = getBool(raw, "mergeQueue");
-  const title = getString(raw, "title");
-  const headSha = getString(raw, "headSha");
-  const failingChecks = parseStringArray(getProp(raw, "failingChecks"));
-  const checkedAt = getNumber(raw, "checkedAt") ?? 0;
-
-  return {
-    state,
-    checkStatus,
-    ...(reviewDecision !== undefined ? { reviewDecision } : {}),
-    ...(mergeQueue !== undefined ? { mergeQueue } : {}),
-    ...(title !== undefined ? { title } : {}),
-    ...(headSha !== undefined ? { headSha } : {}),
-    ...(failingChecks !== undefined && failingChecks.length > 0 ? { failingChecks } : {}),
-    checkedAt,
-  };
-}
-
-export function formatPrBadgeText(prNumber?: number, prInfo?: ThreadPrInfo): string {
-  const base = prNumber !== undefined ? `#${prNumber}` : "PR";
-  if (!prInfo) return base;
-  if (prInfo.state === "MERGED") return `${base} · merged`;
-  if (prInfo.state === "CLOSED") return `${base} · cerrada`;
-
-  const parts: string[] = [base];
-  if (prInfo.checkStatus === "passing") {
-    parts.push("CI ✓");
-  } else if (prInfo.checkStatus === "failing") {
-    parts.push("CI ✗");
-  } else if (prInfo.checkStatus === "pending") {
-    parts.push("CI …");
-  }
-
-  const review = prInfo.reviewDecision?.trim().toUpperCase();
-  if (review === "APPROVED") {
-    parts.push("aprobada");
-  } else if (review === "CHANGES_REQUESTED") {
-    parts.push("cambios");
-  } else if (review === "REVIEW_REQUIRED") {
-    parts.push("revisión");
-  }
-
-  if (prInfo.mergeQueue) {
-    parts.push("cola");
-  }
-
-  return parts.join(" · ");
-}
-
-export function getPrStatusColor(prInfo?: ThreadPrInfo): SemanticToken {
-  if (!prInfo) return "status-success";
-  if (prInfo.state === "MERGED") return "avatar-purple";
-  if (prInfo.state === "CLOSED") return "text-muted";
-  if (prInfo.checkStatus === "failing") return "status-danger";
-  if (prInfo.checkStatus === "pending") return "status-warning";
-  return "status-success";
-}
-
-export function getPrStatusTone(prInfo?: ThreadPrInfo): Tone | undefined {
-  if (!prInfo) return "success";
-  if (prInfo.state === "MERGED" || prInfo.state === "CLOSED") {
-    return undefined;
-  }
-  if (prInfo.checkStatus === "failing") return "danger";
-  if (prInfo.checkStatus === "pending") return "warning";
-  return "success";
-}
-
-export function getPrPillFill(prInfo?: ThreadPrInfo): SemanticToken {
-  if (!prInfo) return "status-success-bg";
-  if (prInfo.state === "MERGED" || prInfo.state === "CLOSED") {
-    return "surface-1";
-  }
-  if (prInfo.checkStatus === "failing") return "status-danger-bg";
-  if (prInfo.checkStatus === "pending") return "status-warning-bg";
-  return "status-success-bg";
 }
 
 function parseStringArray(raw: unknown): string[] | undefined {
@@ -1231,197 +989,4 @@ export function parseProjectUsagePayload(payload: unknown): ProjectUsageSummary 
     coordinatorCost,
     threads,
   };
-}
-
-export function deriveContextLabel(target: string): string {
-  const trimmed = target.trim().replace(/[\\/]+$/, "");
-  if (!trimmed) return "Elemento";
-  if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-    const withoutProto = trimmed.replace(/^https?:\/\//, "");
-    return withoutProto.length > 48 ? withoutProto.slice(0, 48) : withoutProto;
-  }
-  const slashIdx = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
-  if (slashIdx >= 0 && slashIdx < trimmed.length - 1) {
-    return trimmed.slice(slashIdx + 1);
-  }
-  return trimmed;
-}
-
-export function formatSnoozedUntilLabel(snoozedUntil?: number): string {
-  if (!snoozedUntil || !Number.isFinite(snoozedUntil)) return "Pospuesto";
-  const d = new Date(snoozedUntil);
-  const hh = d.getHours();
-  const mm = d.getMinutes();
-  const timeStr = `${hh < 10 ? `0${hh}` : String(hh)}:${mm < 10 ? `0${mm}` : String(mm)}`;
-  const countdown = formatCountdown(snoozedUntil);
-  return countdown && countdown !== "ahora"
-    ? `Pospuesto hasta ${timeStr} (${countdown})`
-    : `Pospuesto hasta ${timeStr}`;
-}
-
-export function formatQueuedLabel(thread: ThreadRecord, allThreads: ThreadRecord[]): string {
-  const deps = thread.dependsOn ?? [];
-  if (deps.length === 0) return "En cola esperando turno";
-  const names = deps.map((depId) => {
-    const match = allThreads.find((t) => t.id === depId);
-    return match ? match.title : depId;
-  });
-  return `En cola · esperando a: ${names.join(", ")}`;
-}
-
-export function statusIcon(status: ThreadStatus): UiNode {
-  if (status === "working") {
-    return ui.loader({ size: 12 });
-  }
-  if (status === "waiting_on_you") {
-    return ui.icon("circle-exclamation", { size: 13, tone: "warning" });
-  }
-  if (status === "ready_for_review") {
-    return ui.icon("circle-check", { size: 13, tone: "success" });
-  }
-  if (status === "landing") {
-    return ui.icon("branch", { size: 13, tone: "accent" });
-  }
-  if (status === "queued") {
-    return ui.icon("bullet-list", { size: 12, color: "icon-weak" });
-  }
-  if (status === "snoozed") {
-    return ui.icon("clock", { size: 12, color: "icon-weak" });
-  }
-  if (status === "resolved") {
-    return ui.icon("check", { size: 12, color: "icon-weaker" });
-  }
-  return ui.icon("clock", { size: 12, color: "icon-weaker" });
-}
-
-export function statusLabel(status: ThreadStatus): string {
-  if (status === "waiting_on_you") return "Esperando tu respuesta";
-  if (status === "ready_for_review") return "Listo para revisar";
-  if (status === "working") return "Trabajando";
-  if (status === "landing") return "Integrando";
-  if (status === "queued") return "En cola";
-  if (status === "snoozed") return "Pospuesto";
-  if (status === "resolved") return "Resuelto";
-  return "Sin actividad";
-}
-
-export function contextItemIcon(kind: ContextItem["kind"]): IconName {
-  if (kind === "repo") return "branch";
-  if (kind === "folder") return "folder";
-  if (kind === "file") return "file-document";
-  return "link";
-}
-
-export function emptyTimelineState(): ThreadTimelineState {
-  return {
-    loading: false,
-    loaded: false,
-    error: null,
-    sessionMissing: false,
-    messages: [],
-    todos: [],
-    activeStep: null,
-    pendingPermissions: [],
-    pendingForms: [],
-    model: "",
-    updatedAt: 0,
-  };
-}
-
-export function emptyAutomationsState(): AutomationsState {
-  return {
-    loading: false,
-    loaded: false,
-    disabled: false,
-    disabledReason: null,
-    error: null,
-    items: [],
-  };
-}
-
-export function emptyProjectUsageState(): ProjectUsageState {
-  return {
-    loading: false,
-    loaded: false,
-    error: null,
-    usage: null,
-  };
-}
-
-export function renderEmptyState(opts: {
-  icon: IconName;
-  title: string;
-  body: string;
-  actionLabel?: string;
-  actionIcon?: IconName;
-  onAction?: UiHandler;
-  secondaryLabel?: string;
-  onSecondary?: UiHandler;
-}): UiNode {
-  const actions: UiNode[] = [];
-  if (opts.actionLabel && opts.onAction) {
-    actions.push(
-      ui.button({
-        text: opts.actionLabel,
-        ...(opts.actionIcon ? { icon: opts.actionIcon } : {}),
-        size: "small",
-        variant: "primary",
-        onPress: opts.onAction,
-      }),
-    );
-  }
-  if (opts.secondaryLabel && opts.onSecondary) {
-    actions.push(
-      ui.button({
-        text: opts.secondaryLabel,
-        size: "small",
-        variant: "ghost",
-        onPress: opts.onSecondary,
-      }),
-    );
-  }
-
-  return ui.col({ w: "full", py: 20, px: 12, align: "center", gap: 8 }, [
-    ui.icon(opts.icon, { size: 20, color: "icon-weaker" }),
-    ui.text(opts.title, {
-      size: 12,
-      weight: "medium",
-      color: "text-weak",
-      textAlign: "center",
-    }),
-    ...(opts.body
-      ? [
-          ui.text(opts.body, {
-            size: 11,
-            color: "text-weaker",
-            textAlign: "center",
-            wrap: true,
-          }),
-        ]
-      : []),
-    ...(actions.length > 0
-      ? [
-          ui.row({ align: "center", justify: "center", gap: 6, pt: 2, wrap: true }, actions),
-        ]
-      : []),
-  ]);
-}
-
-export function resolveTargetPath(target: string, baseDir: string): string {
-  const trimmed = target.trim();
-  if (!trimmed) return "";
-  if (
-    trimmed.startsWith("http://") ||
-    trimmed.startsWith("https://") ||
-    trimmed.startsWith("/") ||
-    (trimmed.length >= 2 && trimmed[1] === ":") ||
-    trimmed.startsWith("\\\\")
-  ) {
-    return trimmed;
-  }
-  const cleanBase = baseDir.replace(/[\\/]+$/, "");
-  if (!cleanBase) return trimmed;
-  const sep = cleanBase.includes("\\") ? "\\" : "/";
-  const cleanTarget = trimmed.replace(/^[.\\/]+/, "");
-  return `${cleanBase}${sep}${cleanTarget}`;
 }

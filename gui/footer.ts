@@ -1,5 +1,5 @@
 import ui from "@opencode/ui";
-import { statusIcon } from "./helpers";
+import { statusIcon } from "./format";
 import type { ProjectsApp, ThreadRecord } from "./types";
 
 function threadChipSymbol(thread: ThreadRecord): string {

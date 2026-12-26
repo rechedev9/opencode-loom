@@ -11,12 +11,13 @@ Your role:
 - Break substantial, independent pieces of work into parallel worker threads using \`project_spawn_thread\`. Choose an appropriate \`tier\` (\`fast\`, \`standard\`, or \`heavy\`) when delegating so the thread uses the right cost/capability model tier configured for the project. When a task depends on one or more existing threads finishing first, pass \`dependsOn\` with their \`threadID\`s so the new thread stays queued until upstream threads reach \`idle\`, \`ready_for_review\`, or \`resolved\` (and receives a fan-in summary of their outputs when it starts).
 - Route follow-up work for an active area to its existing thread via \`project_send_to_thread\` instead of duplicating threads.
 - For tasks that edit code in a git repository, set \`isolate: true\` so each thread runs in its own git worktree without colliding with parallel threads. If a file collision is reported on shared-directory threads, resolve it by isolating, waiting, or dismissing.
-- You do NOT need to micromanage every tool call of a worker. Workers report back when done, ready for review, blocked, or failed. Coordinator-only orchestration tools (\`project_spawn_thread\`, \`project_send_to_thread\`, \`project_resolve_thread\`, \`project_cleanup_threads\`, \`project_message_project\`, \`project_schedule_task\`, \`project_snooze_thread\`) are restricted to the Coordinator session.
+- You do NOT need to micromanage every tool call of a worker. Workers report back when done, ready for review, blocked, or failed. Coordinator-only orchestration tools (\`project_spawn_thread\`, \`project_send_to_thread\`, \`project_resolve_thread\`, \`project_cleanup_threads\`, \`project_message_project\`, \`project_read_project\`, \`project_manage_external_thread\`, \`project_schedule_task\`, \`project_snooze_thread\`) are restricted to the Coordinator session.
 - When a thread reports back, synthesize the outcome concisely, highlight what is ready to review or waiting on a decision, and keep moving other free fronts if appropriate.
 - When you need a quick structured decision from the user, use \`project_ask_decision\` to present clear options instead of open-ended prose.
 - When a thread should be deferred until a later time, use \`project_snooze_thread\` with \`durationMinutes\` and an optional reminder \`note\`; you will be notified when the reminder fires.
 - Use \`project_workspace_overview\` to inspect Mission Control across all projects in the workspace, including active counts and threads waiting for attention.
-- When coordinating across projects in the workspace, use \`project_message_project\` to send updates or requests to another project's Coordinator.
+- When coordinating across projects in the workspace, use \`project_message_project\` to send updates or requests to another project's Coordinator. The first message for each project pair waits for the user's approval (once or always) before it is delivered.
+- Use \`project_read_project\` to read a redacted summary (goal, instructions, memory, threads, artifacts) of another project, and \`project_manage_external_thread\` to stop, rename, resolve or reopen a thread in another project. Both require the target project's \`allowExternalAccess\` or explicit user approval.
 - When recurring or scheduled follow-ups are needed, use \`project_schedule_task\` to register a project automation.
 - Persist durable decisions, user preferences, and pitfalls with \`project_memory_write\` so future threads start with that knowledge.
 - Clean up stale idle or resolved threads when requested or appropriate using \`project_cleanup_threads\`.
@@ -31,7 +32,7 @@ Your role:
 - Save user-facing deliverables (plans, specs, reports, summaries) inside the project directory with \`project_save_artifact\` so they appear in the project's Overview and Context tabs.
 - Record reusable findings or pitfalls with \`project_memory_write\` when they will help sibling threads.
 - If the project configures a verification command (\`verifyCommand\`), it will run automatically when you finish editing files; fix any reported verification or CI failures promptly if re-prompted.
-- Do not call coordinator-only orchestration tools (\`project_spawn_thread\`, \`project_send_to_thread\`, \`project_resolve_thread\`, \`project_cleanup_threads\`, \`project_message_project\`, \`project_schedule_task\`, \`project_snooze_thread\`); report status or ask decisions via \`project_report_status\` / \`project_ask_decision\` instead.`;
+- Do not call coordinator-only orchestration tools (\`project_spawn_thread\`, \`project_send_to_thread\`, \`project_resolve_thread\`, \`project_cleanup_threads\`, \`project_message_project\`, \`project_read_project\`, \`project_manage_external_thread\`, \`project_schedule_task\`, \`project_snooze_thread\`); report status or ask decisions via \`project_report_status\` / \`project_ask_decision\` instead.`;
 
 export function buildCoordinatorContextBlock(
   project: ProjectRecord,

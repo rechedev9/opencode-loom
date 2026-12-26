@@ -74,6 +74,7 @@ export interface GuiMutableState {
   settingsPinned: boolean;
   settingsPaused: boolean;
   settingsCrossProject: boolean;
+  settingsExternalAccess: boolean;
   settingsAutoFixCi: boolean;
   settingsAutoEscalateTier: boolean;
   savingSettings: boolean;

@@ -368,10 +368,17 @@ test("deterministic multi-project simulation: DAGs, maxConcurrentThreads, 429, c
     const recovered = await harness.callRpc("sendToThread", { threadID: t4Id, message: "Resume after delete" });
     assert.notEqual(readStr(prop(recovered, "thread"), "sessionID"), t4Ses);
 
-    // Cross-project ping-pong A -> B -> A must be blocked
+    // Cross-project ping-pong A -> B -> A: first message awaits approval, then "always" allowlists the pair and B -> A is blocked by the loop guard
     const coordB = readStr(prop(prop(createB, "snapshot"), "project"), "coordinatorSessionID");
     const hop1 = await harness.callTool("project_message_project", { targetProjectNameOrID: projBId, message: "Ping" }, coordA);
-    assert.match(hop1, /Sent|enviado/i);
+    assert.match(hop1, /await|pendiente|aprobaci/i);
+    const snapA = await harness.callRpc("getProject", { projectID: projAId });
+    const pendingA = prop(prop(prop(snapA, "snapshot"), "project"), "pendingCrossProjectApprovals");
+    assert.ok(Array.isArray(pendingA));
+    const approvalID = readStr(pendingA[0], "id");
+    assert.ok(approvalID);
+    const decided = await harness.callRpc("decideCrossProjectMessage", { approvalID, decision: "always" });
+    assert.equal(prop(decided, "delivered"), true);
     const hop2 = await harness.callTool("project_message_project", { targetProjectNameOrID: projAId, message: "Pong" }, coordB);
     assert.match(hop2, /bloquead|cycle|ciclo|loop/i);
 

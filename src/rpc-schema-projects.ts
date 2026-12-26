@@ -86,6 +86,7 @@ export const projectMethodSchemas = defineSchema({
           additionalProperties: false,
         },
         allowCrossProjectMessaging: { type: "boolean" },
+        allowExternalAccess: { type: "boolean" },
         maxConcurrentThreads: { type: "number" },
         verifyCommand: { type: "string" },
         verifyTimeoutMs: { type: "number" },

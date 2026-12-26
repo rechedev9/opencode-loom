@@ -2,7 +2,7 @@ import type { RpcBridgeActionContext } from "./rpc-bridge";
 import { emptyAutomationsState } from "./format";
 import { unwrapRpc } from "./parsers-common";
 import { parseAutomationsPayload, parseWorkspaceOverview } from "./parsers-projects";
-import type { ProjectSnapshot, ProjectSummary } from "./types";
+import type { CrossProjectApprovalDecision, ProjectSnapshot, ProjectSummary } from "./types";
 
 export function createSettingsActions(ctx: RpcBridgeActionContext) {
   const {
@@ -238,6 +238,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
       heavy: editors.settingsTierHeavyEditor.Text().trim(),
     };
     const allowCrossProjectMessaging = state.settingsCrossProject;
+    const allowExternalAccess = state.settingsExternalAccess;
     const maxConcurrentThreads = Math.floor(parsedMax);
     const verifyCommand = editors.settingsVerifyCommandEditor.Text().trim();
     const autoFixCi = state.settingsAutoFixCi;
@@ -251,7 +252,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
       try {
         const updateWithAppearance: Record<string, unknown> = {
           projectID, name, goal, instructions, pinned, paused, coordinatorModel, threadModel,
-          modelTiers, allowCrossProjectMessaging, maxConcurrentThreads, verifyCommand, autoFixCi, autoEscalateTier,
+          modelTiers, allowCrossProjectMessaging, allowExternalAccess, maxConcurrentThreads, verifyCommand, autoFixCi, autoEscalateTier,
           ...(icon ? { icon } : {}),
           ...(color ? { color } : {}),
         };
@@ -372,6 +373,39 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     });
   }
 
+  function handleDecideCrossProjectApproval(
+    approvalID: string,
+    decision: CrossProjectApprovalDecision,
+    sessionId?: string,
+  ): void {
+    if (!approvalID || maps.pendingPermissionBusy.has(approvalID)) return;
+    maps.pendingPermissionBusy.add(approvalID);
+    signals.panel();
+    task.spawn(async () => {
+      try {
+        const res = await Server.RpcAsync<unknown>("projects", "decideCrossProjectMessage", {
+          approvalID,
+          decision,
+        });
+        if (!res.ok) {
+          toastError(res.error ?? "No se pudo responder a la solicitud");
+          return;
+        }
+        const label =
+          decision === "deny"
+            ? "Solicitud denegada"
+            : decision === "always"
+              ? "Solicitud permitida siempre"
+              : "Solicitud permitida una vez";
+        toastOk(label);
+        refreshAll(sessionId);
+      } finally {
+        maps.pendingPermissionBusy.delete(approvalID);
+        signals.panel();
+      }
+    });
+  }
+
   return {
     loadAutomations,
     handleCreateAutomation,
@@ -382,6 +416,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     handleSaveProjectSettings,
     handleWriteMemory,
     handleDeleteMemory,
+    handleDecideCrossProjectApproval,
     loadWorkspaceOverview,
   };
 }

@@ -200,6 +200,25 @@ export interface ContextItem {
   target: string;
 }
 
+export type CrossProjectApprovalKind = "message" | "read" | "manage";
+
+export type CrossProjectApprovalDecision = "once" | "always" | "deny";
+
+export interface CrossProjectApprovalInfo {
+  id: string;
+  kind: CrossProjectApprovalKind;
+  sourceProjectID: string;
+  sourceProjectName: string;
+  targetProjectID: string;
+  targetProjectName: string;
+  message?: string;
+  action?: string;
+  threadID?: string;
+  threadTitle?: string;
+  newTitle?: string;
+  createdAt: number;
+}
+
 export interface ProjectRecord {
   id: string;
   name: string;
@@ -223,6 +242,9 @@ export interface ProjectRecord {
   contextItems: ContextItem[];
   memory: MemoryEntry[];
   artifacts: ArtifactRecord[];
+  allowExternalAccess?: boolean;
+  crossProjectAllowList?: string[];
+  pendingCrossProjectApprovals?: CrossProjectApprovalInfo[];
 }
 
 export interface AttentionThreadItem {
@@ -454,6 +476,8 @@ export interface ProjectsApp {
   setSettingsPaused(value: boolean): void;
   getSettingsCrossProject(): boolean;
   setSettingsCrossProject(value: boolean): void;
+  getSettingsExternalAccess(): boolean;
+  setSettingsExternalAccess(value: boolean): void;
   isSavingSettings(): boolean;
   isAddingMemory(): boolean;
   getMemoryBusyKey(): string | null;
@@ -501,6 +525,11 @@ export interface ProjectsApp {
     threadID: string,
     requestID: string,
     decision: "once" | "reject",
+    sessionId?: string,
+  ): void;
+  handleDecideCrossProjectApproval(
+    approvalID: string,
+    decision: CrossProjectApprovalDecision,
     sessionId?: string,
   ): void;
   handleCleanupIdle(projectID: string, sessionId?: string): void;

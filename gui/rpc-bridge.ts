@@ -14,6 +14,7 @@ import type {
   ListDensity,
   ModelTier,
   PanelTab,
+  ProjectNotificationSetting,
   ProjectSnapshot,
   ProjectSummary,
   ProjectUsageState,
@@ -77,6 +78,8 @@ export interface GuiMutableState {
   settingsExternalAccess: boolean;
   settingsAutoFixCi: boolean;
   settingsAutoEscalateTier: boolean;
+  settingsAutoContinueAfterLimit: boolean;
+  settingsNotifications: ProjectNotificationSetting;
   savingSettings: boolean;
   addingMemory: boolean;
   memoryBusyKey: string | null;
@@ -109,6 +112,7 @@ export interface RpcBridgeDeps {
   services: {
     Server: ServerService;
     Sessions: SessionsService;
+    Tabs: TabsService;
     Layout: LayoutService;
     Dialog: DialogService;
     Toast: ToastService;
@@ -163,6 +167,8 @@ export interface RpcBridgeDeps {
 export interface RpcBridgeActionContext {
   Server: ServerService;
   Sessions: SessionsService;
+  Tabs: TabsService;
+  Layout: LayoutService;
   Dialog: DialogService;
   Toast: ToastService;
   Menu: MenuService;
@@ -259,7 +265,7 @@ export function renderConnectionBanner(
 }
 
 export function createRpcBridge(deps: RpcBridgeDeps) {
-  const { Server, Sessions, Dialog, Toast, Menu, Links, Models, Workspace, System } = deps.services;
+  const { Server, Sessions, Tabs, Layout, Dialog, Toast, Menu, Links, Models, Workspace, System } = deps.services;
   const { editors, state, maps, signals, callbacks } = deps;
   const LIVE_TIMELINE_THROTTLE_MS = 500;
   let lastLiveTimelineFetchAt = 0;
@@ -561,6 +567,8 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
   const actionContext: RpcBridgeActionContext = {
     Server,
     Sessions,
+    Tabs,
+    Layout,
     Dialog,
     Toast,
     Menu,

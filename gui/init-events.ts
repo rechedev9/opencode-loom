@@ -22,6 +22,7 @@ export interface InitEventsDeps {
   ) => boolean;
   getOpenThreadForActiveProject: () => ThreadRecord | null;
   fireTimeline: () => void;
+  onSessionEvent?: (sessionId: string, eventType: string) => void;
 }
 
 export function registerInitEvents(deps: InitEventsDeps): { cancelPendingRefresh: () => void } {
@@ -134,9 +135,10 @@ export function registerInitEvents(deps: InitEventsDeps): { cancelPendingRefresh
 
   Server.OnEvent("session.", { allServers: true }).Connect((event) => {
     if (event.type === "session.text.delta" || event.type.startsWith("session.step.")) return;
+    const eventSessionId = extractEventSessionId(event);
+    if (eventSessionId && deps.onSessionEvent) deps.onSessionEvent(eventSessionId, event.type);
     const openThread = getOpenThreadForActiveProject();
     if (!openThread) return;
-    const eventSessionId = extractEventSessionId(event);
     if (!eventSessionId || eventSessionId !== openThread.sessionID) return;
     rpc.scheduleLiveTimelineReload(openThread.id);
   });

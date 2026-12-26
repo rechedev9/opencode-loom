@@ -113,10 +113,11 @@ export function createProjectRuntime(deps: ProjectRuntimeDeps) {
   };
 
   const buildWorkspaceOverview = async (): Promise<WorkspaceOverview> => {
-    const [projects, allThreads] = await Promise.all([
+    const [allProjects, allThreads] = await Promise.all([
       store.listSummaries(),
       store.listAllThreads(),
     ]);
+    const projects = allProjects.filter((project) => project.archived !== true);
     const projectNameById = new Map<string, string>(projects.map((p) => [p.id, p.name]));
     let totalWorking = 0;
     let totalWaiting = 0;
@@ -168,6 +169,7 @@ export function createProjectRuntime(deps: ProjectRuntimeDeps) {
   ): Promise<{ automations: ProjectAutomationInfo[]; supported: boolean }> => {
     const automationApi = ctx.experimental?.automation;
     if (!automationApi) return { automations: [], supported: false };
+    if (project.archived === true) return { automations: [], supported: true };
     try {
       const all = await automationApi.list({ directory: project.directory });
       return {
@@ -189,6 +191,9 @@ export function createProjectRuntime(deps: ProjectRuntimeDeps) {
   }): Promise<ProjectAutomationInfo> => {
     const automationApi = ctx.experimental?.automation;
     if (!automationApi) throw new Error("Automations are not available in this host.");
+    if (input.project.archived === true) {
+      throw new Error("Automations are suspended while the project is archived.");
+    }
     const created = await automationApi.create({
       sessionID: input.project.coordinatorSessionID,
       directory: input.project.directory,
@@ -210,7 +215,7 @@ export function createProjectRuntime(deps: ProjectRuntimeDeps) {
     threadID?: string,
   ): Promise<{ updated: number; threads: ThreadRecord[] } | undefined> => {
     const project = await store.getProject(projectID);
-    if (!project) return undefined;
+    if (!project || project.archived === true) return undefined;
     const targets = (await store.listThreads(project.id)).filter(
       (t) =>
         (!threadID || t.id === threadID) &&

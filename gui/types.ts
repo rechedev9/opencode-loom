@@ -131,6 +131,8 @@ export interface ThreadViewActions extends ThreadViewCallbacks {
   onUnsnoozeById?: (threadId: string) => void;
 }
 
+export type ProjectNotificationSetting = "all" | "important" | "off";
+
 export interface ProjectSummary {
   id: string;
   name: string;
@@ -146,6 +148,10 @@ export interface ProjectSummary {
   reviewCount: number;
   totalThreads: number;
   updatedAt: number;
+  archived?: boolean;
+  archivedAt?: number;
+  autoContinueAfterLimit?: boolean;
+  notifications?: ProjectNotificationSetting;
 }
 
 export interface ThreadRecord {
@@ -245,6 +251,10 @@ export interface ProjectRecord {
   allowExternalAccess?: boolean;
   crossProjectAllowList?: string[];
   pendingCrossProjectApprovals?: CrossProjectApprovalInfo[];
+  archived?: boolean;
+  archivedAt?: number;
+  autoContinueAfterLimit?: boolean;
+  notifications?: ProjectNotificationSetting;
 }
 
 export interface AttentionThreadItem {
@@ -478,6 +488,10 @@ export interface ProjectsApp {
   setSettingsCrossProject(value: boolean): void;
   getSettingsExternalAccess(): boolean;
   setSettingsExternalAccess(value: boolean): void;
+  getSettingsAutoContinueAfterLimit(): boolean;
+  setSettingsAutoContinueAfterLimit(value: boolean): void;
+  getSettingsNotifications(): ProjectNotificationSetting;
+  setSettingsNotifications(value: ProjectNotificationSetting): void;
   isSavingSettings(): boolean;
   isAddingMemory(): boolean;
   getMemoryBusyKey(): string | null;
@@ -512,6 +526,10 @@ export interface ProjectsApp {
 
   handleToggleProjectPin(project: ProjectSummary): void;
   handleToggleProjectPause(project: ProjectSummary): void;
+  handleArchiveProject(project: ProjectSummary): void;
+  handleUnarchiveProject(project: ProjectSummary): void;
+  handleProjectNotifications(project: ProjectSummary): void;
+  handleRestartCoordinator(snap: ProjectSnapshot): void;
   handleDeleteProject(project: ProjectSummary): void;
   handleDeleteThread(thread: ThreadRecord, sessionId: string): void;
   openThreadModelPicker(

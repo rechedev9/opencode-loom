@@ -100,7 +100,7 @@ export function createCoordinatorNotifier(deps: CoordinatorNotifierDeps) {
     details?: string,
     notifyOptions?: { deduplicate?: boolean; otherThreadID?: string },
   ): Promise<boolean> => {
-    if (project.paused) return false;
+    if (project.paused || project.archived === true) return false;
     const freshThread = await isLiveThread(thread.id);
     if (!freshThread) return false;
     if (!(await isDeliverable(freshThread.id, headline, notifyOptions?.otherThreadID))) return false;

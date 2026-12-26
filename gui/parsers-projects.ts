@@ -32,6 +32,14 @@ export function parseProjectSummary(raw: unknown): ProjectSummary | null {
   const reviewCount = getNumber(raw, "reviewCount") ?? 0;
   const totalThreads = getNumber(raw, "totalThreads") ?? 0;
   const updatedAt = getNumber(raw, "updatedAt") ?? 0;
+  const archived = getBool(raw, "archived");
+  const archivedAt = getNumber(raw, "archivedAt");
+  const autoContinueAfterLimit = getBool(raw, "autoContinueAfterLimit");
+  const rawNotifications = getString(raw, "notifications");
+  const notifications =
+    rawNotifications === "all" || rawNotifications === "important" || rawNotifications === "off"
+      ? rawNotifications
+      : undefined;
   return {
     id,
     name,
@@ -47,6 +55,10 @@ export function parseProjectSummary(raw: unknown): ProjectSummary | null {
     reviewCount,
     totalThreads,
     updatedAt,
+    ...(archived !== undefined ? { archived } : {}),
+    ...(archivedAt !== undefined ? { archivedAt } : {}),
+    ...(autoContinueAfterLimit !== undefined ? { autoContinueAfterLimit } : {}),
+    ...(notifications !== undefined ? { notifications } : {}),
   };
 }
 

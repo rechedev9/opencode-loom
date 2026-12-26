@@ -692,6 +692,12 @@ export class ProjectStore {
         reviewCount,
         totalThreads: mine.length,
         updatedAt: project.updatedAt,
+        ...(project.archived !== undefined ? { archived: project.archived } : {}),
+        ...(project.archivedAt !== undefined ? { archivedAt: project.archivedAt } : {}),
+        ...(project.autoContinueAfterLimit !== undefined
+          ? { autoContinueAfterLimit: project.autoContinueAfterLimit }
+          : {}),
+        ...(project.notifications !== undefined ? { notifications: project.notifications } : {}),
       };
     });
   }

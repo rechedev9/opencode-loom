@@ -88,7 +88,7 @@ export function registerInitSlots(ctx: WindowContext, deps: InitSlotsDeps): void
     order: 5,
     render: (view) => {
       const sideVer = sidebarSignal.Version();
-      const projects = state.projects;
+      const projects = state.projects.filter((p) => p.archived !== true);
       const pinnedProjects = projects.filter((p) => p.pinned);
       const visibleProjects = pinnedProjects.length > 0 ? pinnedProjects : projects;
       const heading = pinnedProjects.length > 0 ? "Proyectos fijados" : "Proyectos";
@@ -262,7 +262,11 @@ export function registerInitSlots(ctx: WindowContext, deps: InitSlotsDeps): void
       void sidebarSignal.Version();
       const totalWaiting = state.missionControlOverview
         ? state.missionControlOverview.totalWaiting
-        : state.projects.reduce((acc, p) => acc + Math.max(0, p.waitingCount), 0);
+        : state.projects.reduce(
+            (acc, p) =>
+              acc + (p.archived === true || p.notifications === "off" ? 0 : Math.max(0, p.waitingCount)),
+            0,
+          );
       return totalWaiting > 0 ? `Mission Control (${totalWaiting})` : "Mission Control";
     },
     onFocus: () => rpc.loadWorkspaceOverview(state.missionControlOverview !== null),
@@ -325,7 +329,10 @@ export function registerInitSlots(ctx: WindowContext, deps: InitSlotsDeps): void
       void sidebarSignal.Version();
       const snap = maps.snapshotsBySession.get(sessionId);
       if (!snap) return "Hilos";
-      const waiting = snap.threads.filter((t) => t.status === "waiting_on_you").length;
+      const notificationsMuted = snap.project.notifications === "off" || snap.project.archived === true;
+      const waiting = notificationsMuted
+        ? 0
+        : snap.threads.filter((t) => t.status === "waiting_on_you").length;
       const working = snap.threads.filter((t) => t.status === "working").length;
       if (waiting > 0) return `Hilos (${waiting})`;
       if (working > 0) return `Hilos · ${working}`;

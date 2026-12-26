@@ -299,7 +299,7 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
         rerunDrain.delete(projectID);
         const claimed = await withProjectScheduleLock<Claimed>(projectID, async () => {
           const snapshot = await store.getSnapshot(projectID);
-          if (!snapshot) return { kind: "empty" };
+          if (!snapshot || snapshot.project.archived === true) return { kind: "empty" };
           const candidate = pickRunnableQueuedThreads(snapshot.project, snapshot.threads, nowMs())[0];
           if (!candidate) return { kind: "empty" };
 
@@ -477,7 +477,7 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
       input.projectID,
       async () => {
         const project = await store.getProject(input.projectID);
-        if (!project) return undefined;
+        if (!project || project.archived === true) return undefined;
 
         const existingThreads = await store.listThreads(project.id);
         const threadID = makeId("thr");
@@ -601,6 +601,10 @@ export function createThreadRuntime(deps: ThreadRuntimeDeps) {
     message: string,
     workingSubtitle: string,
   ): Promise<ThreadRecord | undefined> => {
+    const existingThread = await store.getThread(threadID);
+    if (!existingThread) return undefined;
+    const project = await store.getProject(existingThread.projectID);
+    if (project?.archived === true) return undefined;
     const now = nowMs();
     const updated = await store.mutateThread(threadID, (current) => ({
       ...current,

@@ -2,7 +2,12 @@ import ui from "@opencode/ui";
 import { LABEL_FIELD, LABEL_MUTED, TEXT_FAINT, TEXT_HINT } from "./constants";
 import { formatCost, formatTokens } from "./format";
 import { renderProjectAppearancePicker } from "./sidebar";
-import type { ProjectSnapshot, ProjectUsageSummary, ProjectsApp } from "./types";
+import type {
+  ProjectNotificationSetting,
+  ProjectSnapshot,
+  ProjectUsageSummary,
+  ProjectsApp,
+} from "./types";
 
 function shortenChartLabel(label: string, maxLen = 18): string {
   const trimmed = label.trim();
@@ -60,6 +65,10 @@ export interface ProjectSettingsOptions {
   setAutoFixCi?: (value: boolean) => void;
   getAutoEscalateTier?: () => boolean;
   setAutoEscalateTier?: (value: boolean) => void;
+  getAutoContinueAfterLimit?: () => boolean;
+  setAutoContinueAfterLimit?: (value: boolean) => void;
+  getNotifications?: () => ProjectNotificationSetting;
+  setNotifications?: (value: ProjectNotificationSetting) => void;
   getProjectIcon?: () => string;
   setProjectIcon?: (value: string) => void;
   getProjectColor?: () => string;
@@ -78,6 +87,10 @@ export function registerProjectSettingsDialog(
   const setAutoFixCi = options?.setAutoFixCi;
   const getAutoEscalateTier = options?.getAutoEscalateTier;
   const setAutoEscalateTier = options?.setAutoEscalateTier;
+  const getAutoContinueAfterLimit = options?.getAutoContinueAfterLimit;
+  const setAutoContinueAfterLimit = options?.setAutoContinueAfterLimit;
+  const getNotifications = options?.getNotifications;
+  const setNotifications = options?.setNotifications;
   const getProjectIcon = options?.getProjectIcon;
   const setProjectIcon = options?.setProjectIcon;
   const getProjectColor = options?.getProjectColor;
@@ -111,12 +124,14 @@ export function registerProjectSettingsDialog(
       const verifyCommandVer = verifyCommandEditor ? verifyCommandEditor.Version() : 0;
       const autoFixCi = getAutoFixCi ? getAutoFixCi() : false;
       const autoEscalateTier = getAutoEscalateTier ? getAutoEscalateTier() : false;
+      const autoContinueAfterLimit = getAutoContinueAfterLimit ? getAutoContinueAfterLimit() : true;
+      const notifications: ProjectNotificationSetting = getNotifications ? getNotifications() : "important";
       const settingsIcon = getProjectIcon ? getProjectIcon() : "folder";
       const settingsColor = getProjectColor ? getProjectColor() : "";
 
       return view.Memo(
         "project-settings-dialog",
-        `${app.changed.Version()}:${settingsProjectId ?? ""}:${app.isSavingSettings()}:${app.isAddingMemory()}:${app.getMemoryBusyKey() ?? ""}:${app.getSettingsPinned()}:${app.getSettingsPaused()}:${app.getSettingsCrossProject()}:${app.getSettingsExternalAccess()}:${autoFixCi}:${autoEscalateTier}:${settingsIcon}:${settingsColor}:${usageKey}:${settingsNameEditor.Version()}:${settingsGoalEditor.Version()}:${settingsInstructionsEditor.Version()}:${settingsCoordinatorModelEditor.Version()}:${settingsThreadModelEditor.Version()}:${settingsTierFastEditor.Version()}:${settingsTierStandardEditor.Version()}:${settingsTierHeavyEditor.Version()}:${maxConcurrentVer}:${verifyCommandVer}:${memoryKeyEditor.Version()}:${memoryContentEditor.Version()}`,
+        `${app.changed.Version()}:${settingsProjectId ?? ""}:${app.isSavingSettings()}:${app.isAddingMemory()}:${app.getMemoryBusyKey() ?? ""}:${app.getSettingsPinned()}:${app.getSettingsPaused()}:${app.getSettingsCrossProject()}:${app.getSettingsExternalAccess()}:${autoFixCi}:${autoEscalateTier}:${autoContinueAfterLimit}:${notifications}:${settingsIcon}:${settingsColor}:${usageKey}:${settingsNameEditor.Version()}:${settingsGoalEditor.Version()}:${settingsInstructionsEditor.Version()}:${settingsCoordinatorModelEditor.Version()}:${settingsThreadModelEditor.Version()}:${settingsTierFastEditor.Version()}:${settingsTierStandardEditor.Version()}:${settingsTierHeavyEditor.Version()}:${maxConcurrentVer}:${verifyCommandVer}:${memoryKeyEditor.Version()}:${memoryContentEditor.Version()}`,
         () => {
           const snap = settingsProjectId
             ? app.snapshotsByProject.get(settingsProjectId)
@@ -360,6 +375,56 @@ export function registerProjectSettingsDialog(
                               setAutoEscalateTier(Boolean(ev.checked));
                             }),
                           }),
+                        ),
+                      ]
+                    : []),
+                  ...(getAutoContinueAfterLimit && setAutoContinueAfterLimit
+                    ? [
+                        ui.settingsRow(
+                          {
+                            id: "project-auto-continue-limit",
+                            title: "Continuar automáticamente cuando se resetee el límite de uso",
+                            description:
+                              "Si está activo, los hilos esperan al reset del límite y se reanudan solos. Si se desactiva, quedan esperando tu mensaje.",
+                          },
+                          ui.switch({
+                            checked: autoContinueAfterLimit,
+                            onChange: view.Handler((ev) => {
+                              setAutoContinueAfterLimit(Boolean(ev.checked));
+                            }),
+                          }),
+                        ),
+                      ]
+                    : []),
+                  ...(getNotifications && setNotifications
+                    ? [
+                        ui.settingsRow(
+                          {
+                            id: "project-notifications",
+                            title: "Notificaciones",
+                            description:
+                              "Avisos de escritorio y punto rojo del panel: importantes (el Coordinador publica, un hilo falla o necesita tu respuesta), todas (incluye cada turno terminado) o ninguna.",
+                          },
+                          ui.row({ align: "center", gap: 4, shrink: false }, [
+                            ui.button({
+                              text: "Todas",
+                              size: "small",
+                              variant: notifications === "all" ? "primary" : "outline",
+                              onPress: view.Handler(() => setNotifications("all")),
+                            }),
+                            ui.button({
+                              text: "Importantes",
+                              size: "small",
+                              variant: notifications === "important" ? "primary" : "outline",
+                              onPress: view.Handler(() => setNotifications("important")),
+                            }),
+                            ui.button({
+                              text: "Ninguna",
+                              size: "small",
+                              variant: notifications === "off" ? "primary" : "outline",
+                              onPress: view.Handler(() => setNotifications("off")),
+                            }),
+                          ]),
                         ),
                       ]
                     : []),
@@ -722,6 +787,28 @@ export function registerProjectSettingsDialog(
                         }),
                       ]),
                     ],
+                  ),
+                ]),
+
+                ui.divider(),
+
+                // Advanced actions
+                ui.col({ w: "full", gap: 8 }, [
+                  ui.text("Avanzado", LABEL_MUTED),
+                  ui.settingsRow(
+                    {
+                      id: "project-restart-coordinator",
+                      title: "Reiniciar Claude",
+                      description:
+                        "Crea una sesión nueva de Coordinador para este proyecto. Conserva los hilos, la memoria y los artefactos.",
+                    },
+                    ui.button({
+                      text: "Reiniciar Claude",
+                      icon: "refresh",
+                      size: "small",
+                      variant: "outline",
+                      onPress: view.Handler(() => app.handleRestartCoordinator(snap)),
+                    }),
                   ),
                 ]),
               ],

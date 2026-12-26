@@ -30,6 +30,36 @@ export interface ThreadPrInfo {
 
 export type ModelTier = "fast" | "standard" | "heavy";
 
+export type ThreadStartMode = "auto" | "propose";
+
+export interface SuggestedThread {
+  readonly id: string;
+  readonly title: string;
+  readonly prompt: string;
+  readonly reason?: string;
+  readonly tier?: ModelTier;
+  readonly isolate?: boolean;
+  readonly model?: string;
+  readonly dependsOn?: readonly string[];
+  readonly createdAt: number;
+}
+
+export type SetupRecommendationKind =
+  | "verifyCommand"
+  | "threadStartMode"
+  | "maxConcurrentThreads"
+  | "autoFixCi"
+  | "autoEscalateTier"
+  | "allowCrossProjectMessaging"
+  | "instructions";
+
+export interface SetupRecommendation {
+  readonly kind: SetupRecommendationKind;
+  readonly label: string;
+  readonly value: string;
+  readonly enabled?: boolean;
+}
+
 export interface ModelSelection {
   readonly providerID: string;
   readonly modelID: string;
@@ -177,6 +207,9 @@ export interface ProjectRecord {
   readonly artifacts: readonly ArtifactRecord[];
   readonly createdAt: number;
   readonly updatedAt: number;
+  readonly threadStartMode?: ThreadStartMode;
+  readonly suggestedThreads?: readonly SuggestedThread[];
+  readonly setupRecommendations?: readonly SetupRecommendation[];
 }
 
 export interface ProjectSummary {

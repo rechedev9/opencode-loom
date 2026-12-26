@@ -11,6 +11,7 @@ import {
   type ProjectsRpcDeps,
 } from "./rpc-handlers-deps.ts";
 import { resolveSafeArtifactPath } from "./security.ts";
+import { isThreadStartMode } from "./suggestions.ts";
 import {
   formatModelRef,
   makeId,
@@ -83,6 +84,7 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
       const verifyTimeoutRaw = readNumber(rawInput, "verifyTimeoutMs");
       const autoFixCi = readBool(rawInput, "autoFixCi");
       const autoEscalateTier = readBool(rawInput, "autoEscalateTier");
+      const threadStartModeInput = readString(rawInput, "threadStartMode");
       const iconInput = readString(rawInput, "icon");
       const colorInput = readString(rawInput, "color");
 
@@ -123,6 +125,12 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
         autoFixCi: autoFixCi !== undefined ? autoFixCi : project.autoFixCi,
         autoEscalateTier:
           autoEscalateTier !== undefined ? autoEscalateTier : project.autoEscalateTier,
+        threadStartMode:
+          threadStartModeInput !== undefined
+            ? isThreadStartMode(threadStartModeInput)
+              ? threadStartModeInput
+              : project.threadStartMode
+            : project.threadStartMode,
         updatedAt: nowMs(),
       }));
       if (!updated) {

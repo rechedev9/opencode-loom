@@ -46,6 +46,7 @@ import {
   createThreadRuntimeState,
 } from "./thread-runtime.ts";
 import { registerProjectTools } from "./tools.ts";
+import { createSuggestionRuntime } from "./suggestions-runtime.ts";
 import type {
   ActiveStepInfo,
   FileCollisionWarning,
@@ -119,6 +120,7 @@ export interface ProjectsPluginOptions {
   readonly autoResolveIntervalMs?: number;
   readonly notificationBatchWindowMs?: number;
   readonly fetchPrInfo?: (repoDir: string, prRef: string) => Promise<ThreadPrInfo | undefined>;
+  readonly firstTurnSetup?: boolean;
 }
 
 export interface ExtractedTimelineResult {
@@ -171,6 +173,7 @@ export async function setupProjectsPlugin(
     options?.notificationBatchWindowMs ??
     (options === undefined || options.now !== undefined ? 0 : DEFAULT_NOTIFICATION_BATCH_WINDOW_MS);
   const fetchPrInfoImpl = options?.fetchPrInfo ?? fetchPrInfo;
+  const firstTurnSetupEnabled = options?.firstTurnSetup ?? options?.now === undefined;
   const disposables: Array<() => Promise<void> | void> = [];
   const controller = new AbortController();
   disposables.push(() => controller.abort());
@@ -272,6 +275,7 @@ export async function setupProjectsPlugin(
     promptWithSessionRecovery,
     markThreadWaitingError,
     fetchPrInfo: fetchPrInfoImpl,
+    setupFirstTurnEnabled: firstTurnSetupEnabled,
   });
   const {
     createProject,
@@ -280,6 +284,14 @@ export async function setupProjectsPlugin(
     createProjectAutomation,
     refreshProjectPrStatus,
   } = projectRuntime;
+
+  const suggestionRuntime = createSuggestionRuntime({
+    store,
+    nowMs,
+    spawnThread,
+    syncCoordinatorContext,
+    emitChange,
+  });
 
   const agentReg = await ctx.agent.transform((editor) => {
     editor.update(COORDINATOR_AGENT_ID, (agent) => {
@@ -358,6 +370,8 @@ export async function setupProjectsPlugin(
     clearCollisionsWithThread, drainProjectQueue,
     setStepStartedAt: state.setStepStartedAt,
     fetchPrInfo: fetchPrInfoImpl,
+    suggestThreads: suggestionRuntime.suggestThreads,
+    proposeSetup: suggestionRuntime.proposeSetup,
   });
   disposables.push(() => toolReg.dispose());
 
@@ -521,6 +535,7 @@ export async function setupProjectsPlugin(
     clearCollisionsWithThread, drainProjectQueue, markTurnStarted: state.markTurnStarted,
     setStepStartedAt: state.setStepStartedAt,
     getStepStartedAt: state.getStepStartedAt,
+    suggestions: suggestionRuntime,
   });
   const registeredRpc = rpcReg;
   disposables.push(() => registeredRpc.dispose());

@@ -17,6 +17,36 @@ export interface FileCollisionWarning {
 
 export type ModelTier = "fast" | "standard" | "heavy";
 
+export type ThreadStartMode = "auto" | "propose";
+
+export type SetupRecommendationKind =
+  | "verifyCommand"
+  | "threadStartMode"
+  | "maxConcurrentThreads"
+  | "autoFixCi"
+  | "autoEscalateTier"
+  | "allowCrossProjectMessaging"
+  | "instructions";
+
+export interface SuggestedThread {
+  id: string;
+  title: string;
+  prompt: string;
+  reason?: string;
+  tier?: ModelTier;
+  isolate?: boolean;
+  model?: string;
+  dependsOn?: string[];
+  createdAt: number;
+}
+
+export interface SetupRecommendation {
+  kind: SetupRecommendationKind;
+  label: string;
+  value: string;
+  enabled?: boolean;
+}
+
 export interface ModelTiersConfig {
   fast?: string;
   standard?: string;
@@ -223,6 +253,9 @@ export interface ProjectRecord {
   contextItems: ContextItem[];
   memory: MemoryEntry[];
   artifacts: ArtifactRecord[];
+  threadStartMode?: ThreadStartMode;
+  suggestedThreads?: SuggestedThread[];
+  setupRecommendations?: SetupRecommendation[];
 }
 
 export interface AttentionThreadItem {
@@ -454,6 +487,8 @@ export interface ProjectsApp {
   setSettingsPaused(value: boolean): void;
   getSettingsCrossProject(): boolean;
   setSettingsCrossProject(value: boolean): void;
+  getSettingsThreadStartMode(): ThreadStartMode;
+  setSettingsThreadStartMode(value: ThreadStartMode): void;
   isSavingSettings(): boolean;
   isAddingMemory(): boolean;
   getMemoryBusyKey(): string | null;
@@ -509,6 +544,15 @@ export interface ProjectsApp {
   handleSaveProjectSettings(snap: ProjectSnapshot): void;
   handleWriteMemory(projectID: string): void;
   handleDeleteMemory(projectID: string, key: string): void;
+  getSuggestionBusyKey(): string | null;
+  isSuggestionsBusy(projectID: string): boolean;
+  isSetupBusy(projectID: string): boolean;
+  startSuggestedThread(projectID: string, suggestionID: string): void;
+  startAllSuggestedThreads(projectID: string): void;
+  dismissSuggestedThread(projectID: string, suggestionID: string): void;
+  dismissAllSuggestedThreads(projectID: string): void;
+  applySetupRecommendations(projectID: string): void;
+  dismissSetupRecommendations(projectID: string): void;
   onRefreshPrStatus?: (projectId: string, threadId: string, sessionId: string) => void;
   getListDensity?: () => ListDensity;
   setListDensity?: (density: ListDensity) => void;

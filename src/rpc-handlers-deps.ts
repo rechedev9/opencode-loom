@@ -2,6 +2,7 @@ import type { Plugin } from "@opencode/plugin";
 import type { RpcCallContext } from "@opencode/plugin/promise/rpc";
 import { parseModelRef, readString } from "./server-helpers.ts";
 import type { ProjectStore } from "./store.ts";
+import type { SuggestionRuntime } from "./suggestions-runtime.ts";
 import type { CleanupThreadsParams, SpawnThreadParams } from "./tools.ts";
 import type { ProjectsRpc } from "./rpc.ts";
 import type {
@@ -86,6 +87,7 @@ export interface ProjectsRpcDeps {
   readonly markTurnStarted: (threadID: string, timestamp?: number) => void;
   readonly setStepStartedAt: (threadID: string, timestamp: number) => void;
   readonly getStepStartedAt: (threadID: string) => number | undefined;
+  readonly suggestions: SuggestionRuntime;
 }
 
 export type ProjectsRpcMethod = keyof typeof ProjectsRpc.methods;

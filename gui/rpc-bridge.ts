@@ -5,6 +5,7 @@ import { parseProjectUsagePayload } from "./parsers-projects";
 import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
 import { parseActiveStep, parseTimelineMessages, parseTimelineTodos } from "./parsers-timeline";
 import { createSettingsActions } from "./rpc-actions-settings";
+import { createSuggestionActions } from "./rpc-actions-suggestions";
 import { createThreadActions } from "./rpc-actions-threads";
 import type { ProjectTemplateId } from "./templates";
 import type {
@@ -21,6 +22,7 @@ import type {
   ThreadSortMode,
   ThreadStatus,
   ThreadTimelineState,
+  ThreadStartMode,
   ThreadViewTab,
   WorkspaceOverview,
 } from "./types";
@@ -62,6 +64,9 @@ export interface GuiMutableState {
   newThreadTier: ModelTier;
   newThreadIsolate: boolean;
   spawningThread: boolean;
+  suggestionBusyKey: string | null;
+  suggestionsBusyProjectId: string | null;
+  setupBusyProjectId: string | null;
   contextProjectId: string | null;
   contextKind: ContextItemAddKind;
   addingContextItem: boolean;
@@ -74,6 +79,7 @@ export interface GuiMutableState {
   settingsPinned: boolean;
   settingsPaused: boolean;
   settingsCrossProject: boolean;
+  settingsThreadStartMode: ThreadStartMode;
   settingsAutoFixCi: boolean;
   settingsAutoEscalateTier: boolean;
   savingSettings: boolean;
@@ -581,6 +587,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
   };
   const threadActions = createThreadActions(actionContext);
   const settingsActions = createSettingsActions(actionContext);
+  const suggestionActions = createSuggestionActions(actionContext);
 
   return {
     cancelPendingTimeline,
@@ -592,5 +599,6 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
     openProjectSettingsBySummary,
     ...threadActions,
     ...settingsActions,
+    ...suggestionActions,
   };
 }

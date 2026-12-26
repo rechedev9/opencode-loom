@@ -5,6 +5,7 @@ import { formatModelRef, isModelTier } from "./parsers-common";
 import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
 import { filterModeLabel, matchesThreadFilter, renderCompactPrBadge, renderPrListIndicator, sortModeLabel, sortThreads } from "./thread-list-toolbar";
 import { renderFormCard, renderPermissionCard } from "./thread-cards";
+import { renderSuggestionsSection } from "./suggested-threads";
 import type {
   ListDensity,
   ModelTier,
@@ -583,6 +584,11 @@ export function renderThreadsList(
       ],
     ),
   );
+
+  const suggestionsSection = renderSuggestionsSection(view, app, snap);
+  if (suggestionsSection) {
+    nodes.push(suggestionsSection);
+  }
 
   if (snap.project.artifacts.length > 0 && !hasAnyFilter) {
     nodes.push(renderArtifactsCollapse(view, app, snap, sessionId, callbacks));

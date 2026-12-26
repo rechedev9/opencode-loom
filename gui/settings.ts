@@ -60,6 +60,8 @@ export interface ProjectSettingsOptions {
   setAutoFixCi?: (value: boolean) => void;
   getAutoEscalateTier?: () => boolean;
   setAutoEscalateTier?: (value: boolean) => void;
+  getThreadStartMode?: () => "auto" | "propose";
+  setThreadStartMode?: (value: "auto" | "propose") => void;
   getProjectIcon?: () => string;
   setProjectIcon?: (value: string) => void;
   getProjectColor?: () => string;
@@ -78,6 +80,8 @@ export function registerProjectSettingsDialog(
   const setAutoFixCi = options?.setAutoFixCi;
   const getAutoEscalateTier = options?.getAutoEscalateTier;
   const setAutoEscalateTier = options?.setAutoEscalateTier;
+  const getThreadStartMode = options?.getThreadStartMode;
+  const setThreadStartMode = options?.setThreadStartMode;
   const getProjectIcon = options?.getProjectIcon;
   const setProjectIcon = options?.setProjectIcon;
   const getProjectColor = options?.getProjectColor;
@@ -111,12 +115,13 @@ export function registerProjectSettingsDialog(
       const verifyCommandVer = verifyCommandEditor ? verifyCommandEditor.Version() : 0;
       const autoFixCi = getAutoFixCi ? getAutoFixCi() : false;
       const autoEscalateTier = getAutoEscalateTier ? getAutoEscalateTier() : false;
+      const settingsThreadStartMode: "auto" | "propose" = getThreadStartMode ? getThreadStartMode() : "auto";
       const settingsIcon = getProjectIcon ? getProjectIcon() : "folder";
       const settingsColor = getProjectColor ? getProjectColor() : "";
 
       return view.Memo(
         "project-settings-dialog",
-        `${app.changed.Version()}:${settingsProjectId ?? ""}:${app.isSavingSettings()}:${app.isAddingMemory()}:${app.getMemoryBusyKey() ?? ""}:${app.getSettingsPinned()}:${app.getSettingsPaused()}:${app.getSettingsCrossProject()}:${autoFixCi}:${autoEscalateTier}:${settingsIcon}:${settingsColor}:${usageKey}:${settingsNameEditor.Version()}:${settingsGoalEditor.Version()}:${settingsInstructionsEditor.Version()}:${settingsCoordinatorModelEditor.Version()}:${settingsThreadModelEditor.Version()}:${settingsTierFastEditor.Version()}:${settingsTierStandardEditor.Version()}:${settingsTierHeavyEditor.Version()}:${maxConcurrentVer}:${verifyCommandVer}:${memoryKeyEditor.Version()}:${memoryContentEditor.Version()}`,
+        `${app.changed.Version()}:${settingsProjectId ?? ""}:${app.isSavingSettings()}:${app.isAddingMemory()}:${app.getMemoryBusyKey() ?? ""}:${app.getSettingsPinned()}:${app.getSettingsPaused()}:${app.getSettingsCrossProject()}:${settingsThreadStartMode}:${autoFixCi}:${autoEscalateTier}:${settingsIcon}:${settingsColor}:${usageKey}:${settingsNameEditor.Version()}:${settingsGoalEditor.Version()}:${settingsInstructionsEditor.Version()}:${settingsCoordinatorModelEditor.Version()}:${settingsThreadModelEditor.Version()}:${settingsTierFastEditor.Version()}:${settingsTierStandardEditor.Version()}:${settingsTierHeavyEditor.Version()}:${maxConcurrentVer}:${verifyCommandVer}:${memoryKeyEditor.Version()}:${memoryContentEditor.Version()}`,
         () => {
           const snap = settingsProjectId
             ? app.snapshotsByProject.get(settingsProjectId)
@@ -207,6 +212,37 @@ export function registerProjectSettingsDialog(
                       maxH: 150,
                     }),
                   ]),
+                  ...(getThreadStartMode && setThreadStartMode
+                    ? [
+                        ui.col({ w: "full", gap: 4 }, [
+                          ui.text("Inicio de hilos", LABEL_FIELD),
+                          ui.select({
+                            key: "settings-thread-start-mode",
+                            w: "full",
+                            value: settingsThreadStartMode,
+                            options: [
+                              {
+                                value: "auto",
+                                label: "Automático — el coordinador lanza hilos directamente",
+                              },
+                              {
+                                value: "propose",
+                                label: "Proponer — el coordinador sugiere hilos para aprobarlos",
+                              },
+                            ],
+                            onChange: view.Handler((ev) => {
+                              if (ev.value === "auto" || ev.value === "propose") {
+                                setThreadStartMode(ev.value);
+                              }
+                            }),
+                          }),
+                          ui.text(
+                            "En modo «Proponer», el coordinador usa hilos sugeridos y tú los apruebas o descartas desde el panel.",
+                            TEXT_FAINT,
+                          ),
+                        ]),
+                      ]
+                    : []),
                 ]),
 
                 ui.divider(),

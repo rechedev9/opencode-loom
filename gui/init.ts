@@ -86,6 +86,9 @@ export default plugin.defineWindow((ctx) => {
     newThreadTier: "standard",
     newThreadIsolate: true,
     spawningThread: false,
+    suggestionBusyKey: null,
+    suggestionsBusyProjectId: null,
+    setupBusyProjectId: null,
     contextProjectId: null,
     contextKind: "file",
     addingContextItem: false,
@@ -98,6 +101,7 @@ export default plugin.defineWindow((ctx) => {
     settingsPinned: true,
     settingsPaused: false,
     settingsCrossProject: false,
+    settingsThreadStartMode: "auto",
     settingsAutoFixCi: false,
     settingsAutoEscalateTier: false,
     savingSettings: false,
@@ -515,6 +519,7 @@ export default plugin.defineWindow((ctx) => {
     state.settingsIcon = snap.project.icon ?? "folder";
     state.settingsColor = snap.project.color ?? "";
     state.settingsCrossProject = Boolean(snap.project.allowCrossProjectMessaging);
+    state.settingsThreadStartMode = snap.project.threadStartMode ?? "auto";
     settingsVerifyCommandEditor.SetText(snap.project.verifyCommand ?? "");
     state.settingsAutoFixCi = Boolean(snap.project.autoFixCi);
     state.settingsAutoEscalateTier = Boolean(snap.project.autoEscalateTier);
@@ -761,6 +766,8 @@ export default plugin.defineWindow((ctx) => {
     setSettingsPaused: (value) => { state.settingsPaused = value; changed.Fire(); },
     getSettingsCrossProject: () => state.settingsCrossProject,
     setSettingsCrossProject: (value) => { state.settingsCrossProject = value; changed.Fire(); },
+    getSettingsThreadStartMode: () => state.settingsThreadStartMode,
+    setSettingsThreadStartMode: (value) => { state.settingsThreadStartMode = value; changed.Fire(); },
     isSavingSettings: () => state.savingSettings,
     isAddingMemory: () => state.addingMemory,
     getMemoryBusyKey: () => state.memoryBusyKey,
@@ -800,6 +807,17 @@ export default plugin.defineWindow((ctx) => {
     handleSaveProjectSettings: rpc.handleSaveProjectSettings,
     handleWriteMemory: rpc.handleWriteMemory,
     handleDeleteMemory: rpc.handleDeleteMemory,
+    getSuggestionBusyKey: () => state.suggestionBusyKey,
+    isSuggestionsBusy: (projectID) =>
+      state.suggestionsBusyProjectId === projectID ||
+      Boolean(state.suggestionBusyKey && state.suggestionBusyKey.startsWith(`${projectID}:`)),
+    isSetupBusy: (projectID) => state.setupBusyProjectId === projectID,
+    startSuggestedThread: rpc.startSuggestedThread,
+    startAllSuggestedThreads: rpc.startAllSuggestedThreads,
+    dismissSuggestedThread: rpc.dismissSuggestedThread,
+    dismissAllSuggestedThreads: rpc.dismissAllSuggestedThreads,
+    applySetupRecommendations: rpc.applySetupRecommendations,
+    dismissSetupRecommendations: rpc.dismissSetupRecommendations,
     onRefreshPrStatus: rpc.handleRefreshPrStatus,
     getListDensity: () => state.listDensity,
     setListDensity,
@@ -888,6 +906,8 @@ export default plugin.defineWindow((ctx) => {
     setAutoFixCi: (value) => { state.settingsAutoFixCi = value; changed.Fire(); },
     getAutoEscalateTier: () => state.settingsAutoEscalateTier,
     setAutoEscalateTier: (value) => { state.settingsAutoEscalateTier = value; changed.Fire(); },
+    getThreadStartMode: () => state.settingsThreadStartMode,
+    setThreadStartMode: (value) => { state.settingsThreadStartMode = value; changed.Fire(); },
     getProjectIcon: () => state.settingsIcon,
     setProjectIcon: (value) => { state.settingsIcon = value; changed.Fire(); },
     getProjectColor: () => state.settingsColor,

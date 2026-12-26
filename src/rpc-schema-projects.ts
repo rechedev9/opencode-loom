@@ -94,6 +94,7 @@ export const projectMethodSchemas = defineSchema({
         autoEscalateTier: { type: "boolean" },
         autoContinueAfterLimit: { type: "boolean" },
         notifications: { type: "string", enum: ["all", "important", "off"] },
+        threadStartMode: { type: "string", enum: ["auto", "propose"] },
       },
       required: ["projectID"],
       additionalProperties: false,

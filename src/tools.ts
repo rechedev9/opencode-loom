@@ -15,6 +15,11 @@ import {
 } from "./server-helpers.ts";
 import type { ProjectStore } from "./store.ts";
 import { registerCrossProjectTools } from "./tools-cross.ts";
+import {
+  type SetupRecommendationInput,
+  type SuggestedThreadInput,
+} from "./suggestions.ts";
+import { registerSuggestionTools } from "./tools-suggestions.ts";
 import type {
   ArtifactRecord,
   ModelTier,
@@ -92,6 +97,15 @@ export interface ProjectToolsDeps {
   readonly drainProjectQueue: (projectID: string) => Promise<ThreadRecord[]>;
   readonly setStepStartedAt: (threadID: string, timestamp: number) => void;
   readonly fetchPrInfo?: (repoDir: string, prRef: string) => Promise<ThreadPrInfo | undefined>;
+  readonly suggestThreads: (
+    projectID: string,
+    suggestions: readonly SuggestedThreadInput[],
+    append?: boolean,
+  ) => Promise<ProjectRecord | undefined>;
+  readonly proposeSetup: (
+    projectID: string,
+    recommendations: readonly SetupRecommendationInput[],
+  ) => Promise<ProjectRecord | undefined>;
 }
 
 interface ParsedDecisionOption {
@@ -737,6 +751,8 @@ export function registerProjectTools(
         return { content: JSON.stringify(updated, null, 2) };
       },
     });
+
+    registerSuggestionTools(editor, store, deps, rejectIfWorkerSession);
 
     editor.add({
       name: "project_workspace_overview",

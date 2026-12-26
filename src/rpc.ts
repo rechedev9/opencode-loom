@@ -4,6 +4,7 @@ import { crossProjectMethodSchemas } from "./rpc-schema-cross.ts";
 import { lifecycleMethodSchemas } from "./rpc-schema-lifecycle.ts";
 import { miscMethodSchemas } from "./rpc-schema-misc.ts";
 import { projectMethodSchemas } from "./rpc-schema-projects.ts";
+import { suggestionMethodSchemas } from "./rpc-schema-suggestions.ts";
 import { threadMethodSchemas } from "./rpc-schema-threads.ts";
 
 export const ProjectsRpc = Rpc.define({
@@ -11,6 +12,7 @@ export const ProjectsRpc = Rpc.define({
   methods: {
     ...projectMethodSchemas,
     ...threadMethodSchemas,
+    ...suggestionMethodSchemas,
     ...miscMethodSchemas,
     ...crossProjectMethodSchemas,
     ...lifecycleMethodSchemas,

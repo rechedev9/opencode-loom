@@ -1,3 +1,5 @@
+import fs from "node:fs/promises";
+import path from "node:path";
 import { normalizeOptionalText } from "./forms.ts";
 import { deriveThreadTransitionFromPr } from "./pr-watcher.ts";
 import {
@@ -19,6 +21,15 @@ import type {
   WorkspaceOverview,
 } from "./types.ts";
 import type { ProjectsPluginContext } from "./index.ts";
+
+async function isGitRepository(directory: string): Promise<boolean> {
+  try {
+    const stat = await fs.stat(path.join(directory, ".git"));
+    return stat.isDirectory() || stat.isFile();
+  } catch {
+    return false;
+  }
+}
 
 export interface ProjectRuntimeDeps {
   readonly ctx: ProjectsPluginContext;
@@ -56,6 +67,7 @@ export interface ProjectRuntimeDeps {
     onlyIfStatus?: ThreadStatus,
   ) => Promise<ThreadRecord | undefined>;
   readonly fetchPrInfo: (repoDir: string, prRef: string) => Promise<ThreadPrInfo | undefined>;
+  readonly setupFirstTurnEnabled: boolean;
 }
 
 export function createProjectRuntime(deps: ProjectRuntimeDeps) {
@@ -108,6 +120,24 @@ export function createProjectRuntime(deps: ProjectRuntimeDeps) {
     await store.saveProject(project);
     await deps.syncCoordinatorContext(project.id);
     await deps.emitChange(project.id, "project_created");
+    if (deps.setupFirstTurnEnabled && (await isGitRepository(directory))) {
+      const text = `First turn on the newly created project "${project.name}".
+
+Explore this repository (README, package manifest, CI config, tests, and existing scripts) with a single \`fast\` tier thread: call \`project_spawn_thread\` with a read-only exploration brief and \`{ tier: "fast", isolate: false }\`. Do NOT modify files during this exploration.
+
+When the exploration reports back, summarize it to me and call \`project_propose_setup\` with concrete, actionable configuration recommendations — for example a verification command, a thread start mode ("auto" or "propose"), maxConcurrentThreads, autoFixCi, autoEscalateTier, allowCrossProjectMessaging, or additional project instructions. I will review and apply them from the "Recomendaciones de configuración" panel.`;
+      try {
+        await ctx.session.synthetic({
+          sessionID: project.coordinatorSessionID,
+          description: "Recomendaciones de configuración inicial",
+          text,
+          delivery: "queue",
+          resume: false,
+        });
+      } catch {
+        /* Synthetic first-turn notice is best-effort. */
+      }
+    }
     const threads: ThreadRecord[] = [];
     return { project, threads };
   };

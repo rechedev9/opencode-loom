@@ -3,6 +3,7 @@ import type { RpcCallContext } from "@opencode/plugin/promise/rpc";
 import type { CrossProjectService } from "./cross-project.ts";
 import { parseModelRef, readString } from "./server-helpers.ts";
 import type { ProjectStore } from "./store.ts";
+import type { SuggestionRuntime } from "./suggestions-runtime.ts";
 import type { CleanupThreadsParams, SpawnThreadParams } from "./tools.ts";
 import type { ProjectsRpc } from "./rpc.ts";
 import type {
@@ -92,6 +93,7 @@ export interface ProjectsRpcDeps {
   readonly archiveProject: (projectID: string) => Promise<ProjectSnapshot | undefined>;
   readonly unarchiveProject: (projectID: string) => Promise<ProjectSnapshot | undefined>;
   readonly restartCoordinator: (projectID: string) => Promise<ProjectSnapshot | undefined>;
+  readonly suggestions: SuggestionRuntime;
 }
 
 export type ProjectsRpcMethod = keyof typeof ProjectsRpc.methods;

@@ -12,6 +12,7 @@ import {
   type ProjectsRpcDeps,
 } from "./rpc-handlers-deps.ts";
 import { resolveSafeArtifactPath } from "./security.ts";
+import { isThreadStartMode } from "./suggestions.ts";
 import {
   formatModelRef,
   makeId,
@@ -87,6 +88,7 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
       const autoEscalateTier = readBool(rawInput, "autoEscalateTier");
       const autoContinueAfterLimit = readBool(rawInput, "autoContinueAfterLimit");
       const notifications = parseProjectNotificationSetting(readString(rawInput, "notifications"));
+      const threadStartModeInput = readString(rawInput, "threadStartMode");
       const iconInput = readString(rawInput, "icon");
       const colorInput = readString(rawInput, "color");
 
@@ -138,6 +140,10 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
               ? autoContinueAfterLimit
               : project.autoContinueAfterLimit,
           notifications: notifications !== undefined ? notifications : project.notifications,
+          threadStartMode:
+            threadStartModeInput !== undefined && isThreadStartMode(threadStartModeInput)
+              ? threadStartModeInput
+              : project.threadStartMode,
           updatedAt: nowMs(),
         };
       });

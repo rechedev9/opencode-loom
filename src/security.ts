@@ -8,6 +8,7 @@ export type GuardResult = { readonly allowed: true } | { readonly allowed: false
 
 const COORDINATOR_ONLY_TOOLS = new Set<string>([
   "project_spawn_thread",
+  "project_suggest_threads",
   "project_send_to_thread",
   "project_resolve_thread",
   "project_cleanup_threads",
@@ -16,6 +17,7 @@ const COORDINATOR_ONLY_TOOLS = new Set<string>([
   "project_manage_external_thread",
   "project_schedule_task",
   "project_snooze_thread",
+  "project_propose_setup",
 ]);
 
 function isEnoentError(error: unknown): boolean {

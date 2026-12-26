@@ -11,6 +11,7 @@ import { mergeThreadFromPayload, parseThreadRecord } from "./parsers-threads";
 import { normalizeNotificationSetting, shouldNotifyThreadTransition } from "./notifications";
 import { createRpcBridge, type GuiMaps, type GuiMutableState } from "./rpc-bridge";
 import { registerProjectSettingsDialog } from "./settings";
+import { createSettingsAppAccessors, createSettingsDialogAccessors } from "./settings-state";
 import { registerProjectHeaderSlot, registerSidebarSlot } from "./sidebar";
 import { registerNewThreadDialog } from "./thread-list";
 import type {
@@ -88,6 +89,9 @@ export default plugin.defineWindow((ctx) => {
     newThreadTier: "standard",
     newThreadIsolate: true,
     spawningThread: false,
+    suggestionBusyKey: null,
+    suggestionsBusyProjectId: null,
+    setupBusyProjectId: null,
     contextProjectId: null,
     contextKind: "file",
     addingContextItem: false,
@@ -101,6 +105,7 @@ export default plugin.defineWindow((ctx) => {
     settingsPaused: false,
     settingsCrossProject: false,
     settingsExternalAccess: false,
+    settingsThreadStartMode: "auto",
     settingsAutoFixCi: false,
     settingsAutoEscalateTier: false,
     settingsAutoContinueAfterLimit: true,
@@ -558,6 +563,7 @@ export default plugin.defineWindow((ctx) => {
     state.settingsColor = snap.project.color ?? "";
     state.settingsCrossProject = Boolean(snap.project.allowCrossProjectMessaging);
     state.settingsExternalAccess = Boolean(snap.project.allowExternalAccess);
+    state.settingsThreadStartMode = snap.project.threadStartMode ?? "auto";
     settingsVerifyCommandEditor.SetText(snap.project.verifyCommand ?? "");
     state.settingsAutoFixCi = Boolean(snap.project.autoFixCi);
     state.settingsAutoEscalateTier = Boolean(snap.project.autoEscalateTier);
@@ -799,19 +805,7 @@ export default plugin.defineWindow((ctx) => {
     setAutomationTriggerKind: (kind) => { state.automationTriggerKind = kind; changed.Fire(); },
     isCreatingAutomation: () => state.creatingAutomation,
     getDeletingAutomationId: () => state.deletingAutomationId,
-    getSettingsProjectId: () => state.settingsProjectId,
-    getSettingsPinned: () => state.settingsPinned,
-    setSettingsPinned: (value) => { state.settingsPinned = value; changed.Fire(); },
-    getSettingsPaused: () => state.settingsPaused,
-    setSettingsPaused: (value) => { state.settingsPaused = value; changed.Fire(); },
-    getSettingsCrossProject: () => state.settingsCrossProject,
-    setSettingsCrossProject: (value) => { state.settingsCrossProject = value; changed.Fire(); },
-    getSettingsExternalAccess: () => state.settingsExternalAccess,
-    setSettingsExternalAccess: (value) => { state.settingsExternalAccess = value; changed.Fire(); },
-    getSettingsAutoContinueAfterLimit: () => state.settingsAutoContinueAfterLimit,
-    setSettingsAutoContinueAfterLimit: (value) => { state.settingsAutoContinueAfterLimit = value; changed.Fire(); },
-    getSettingsNotifications: () => state.settingsNotifications,
-    setSettingsNotifications: (value) => { state.settingsNotifications = value; changed.Fire(); },
+    ...createSettingsAppAccessors(state, () => changed.Fire()),
     isSavingSettings: () => state.savingSettings,
     isAddingMemory: () => state.addingMemory,
     getMemoryBusyKey: () => state.memoryBusyKey,
@@ -856,6 +850,17 @@ export default plugin.defineWindow((ctx) => {
     handleSaveProjectSettings: rpc.handleSaveProjectSettings,
     handleWriteMemory: rpc.handleWriteMemory,
     handleDeleteMemory: rpc.handleDeleteMemory,
+    getSuggestionBusyKey: () => state.suggestionBusyKey,
+    isSuggestionsBusy: (projectID) =>
+      state.suggestionsBusyProjectId === projectID ||
+      Boolean(state.suggestionBusyKey && state.suggestionBusyKey.startsWith(`${projectID}:`)),
+    isSetupBusy: (projectID) => state.setupBusyProjectId === projectID,
+    startSuggestedThread: rpc.startSuggestedThread,
+    startAllSuggestedThreads: rpc.startAllSuggestedThreads,
+    dismissSuggestedThread: rpc.dismissSuggestedThread,
+    dismissAllSuggestedThreads: rpc.dismissAllSuggestedThreads,
+    applySetupRecommendations: rpc.applySetupRecommendations,
+    dismissSetupRecommendations: rpc.dismissSetupRecommendations,
     onRefreshPrStatus: rpc.handleRefreshPrStatus,
     getListDensity: () => state.listDensity,
     setListDensity,
@@ -945,18 +950,7 @@ export default plugin.defineWindow((ctx) => {
   registerProjectSettingsDialog(ctx, app, {
     maxConcurrentEditor: settingsMaxConcurrentEditor,
     verifyCommandEditor: settingsVerifyCommandEditor,
-    getAutoFixCi: () => state.settingsAutoFixCi,
-    setAutoFixCi: (value) => { state.settingsAutoFixCi = value; changed.Fire(); },
-    getAutoEscalateTier: () => state.settingsAutoEscalateTier,
-    setAutoEscalateTier: (value) => { state.settingsAutoEscalateTier = value; changed.Fire(); },
-    getAutoContinueAfterLimit: () => state.settingsAutoContinueAfterLimit,
-    setAutoContinueAfterLimit: (value) => { state.settingsAutoContinueAfterLimit = value; changed.Fire(); },
-    getNotifications: () => state.settingsNotifications,
-    setNotifications: (value) => { state.settingsNotifications = value; changed.Fire(); },
-    getProjectIcon: () => state.settingsIcon,
-    setProjectIcon: (value) => { state.settingsIcon = value; changed.Fire(); },
-    getProjectColor: () => state.settingsColor,
-    setProjectColor: (value) => { state.settingsColor = value; changed.Fire(); },
+    ...createSettingsDialogAccessors(state, () => changed.Fire()),
   });
   registerSidebarSlot(ctx, app, { onOpenMissionControl: openMissionControl });
   registerProjectHeaderSlot(ctx, app);

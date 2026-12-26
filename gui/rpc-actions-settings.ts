@@ -347,6 +347,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     };
     const allowCrossProjectMessaging = state.settingsCrossProject;
     const allowExternalAccess = state.settingsExternalAccess;
+    const threadStartMode = state.settingsThreadStartMode;
     const maxConcurrentThreads = Math.floor(parsedMax);
     const verifyCommand = editors.settingsVerifyCommandEditor.Text().trim();
     const autoFixCi = state.settingsAutoFixCi;
@@ -363,7 +364,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
         const updateWithAppearance: Record<string, unknown> = {
           projectID, name, goal, instructions, pinned, paused, coordinatorModel, threadModel,
           modelTiers, allowCrossProjectMessaging, allowExternalAccess, maxConcurrentThreads, verifyCommand, autoFixCi, autoEscalateTier,
-          autoContinueAfterLimit, notifications,
+          autoContinueAfterLimit, notifications, threadStartMode,
           ...(icon ? { icon } : {}),
           ...(color ? { color } : {}),
         };
@@ -373,6 +374,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
             projectID, name, goal, instructions, pinned, paused, coordinatorModel, threadModel,
             modelTiers, allowCrossProjectMessaging, maxConcurrentThreads, verifyCommand, autoFixCi, autoEscalateTier,
             autoContinueAfterLimit, notifications,
+            threadStartMode,
           });
         }
         if (!res.ok && res.status === 400) {

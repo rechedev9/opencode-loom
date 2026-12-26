@@ -6,6 +6,7 @@ import { extractPendingForms, extractPendingPermissions, mergePendingForms, merg
 import { filterModeLabel, matchesThreadFilter, renderCompactPrBadge, renderPrListIndicator, sortModeLabel, sortThreads } from "./thread-list-toolbar";
 import { parsePendingCrossProjectApprovals, renderCrossApprovalCard } from "./cross-approval-card";
 import { renderFormCard, renderPermissionCard } from "./thread-cards";
+import { renderSuggestionsSection } from "./suggested-threads";
 import type {
   ListDensity,
   ModelTier,
@@ -588,6 +589,11 @@ export function renderThreadsList(
       ],
     ),
   );
+
+  const suggestionsSection = renderSuggestionsSection(view, app, snap);
+  if (suggestionsSection) {
+    nodes.push(suggestionsSection);
+  }
 
   if (snap.project.artifacts.length > 0 && !hasAnyFilter) {
     nodes.push(renderArtifactsCollapse(view, app, snap, sessionId, callbacks));

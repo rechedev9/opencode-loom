@@ -1,6 +1,7 @@
 import type { Plugin } from "@opencode/plugin";
 import { stripUndefinedJson } from "./rpc-sanitize.ts";
 import { ProjectsRpc } from "./rpc.ts";
+import { createLifecycleRpcHandlers } from "./rpc-handlers-lifecycle.ts";
 import { createProjectRpcHandlers } from "./rpc-handlers-projects.ts";
 import { createThreadRpcHandlers } from "./rpc-handlers-threads.ts";
 import type { ProjectsRpcDeps } from "./rpc-handlers-deps.ts";
@@ -72,6 +73,7 @@ export function registerProjectsRpc(
     wrapSanitizedRpcHandlers({
       ...createProjectRpcHandlers(deps),
       ...createThreadRpcHandlers(deps),
+      ...createLifecycleRpcHandlers(deps),
     }),
   );
 }

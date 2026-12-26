@@ -30,6 +30,14 @@ export interface ThreadPrInfo {
 
 export type ModelTier = "fast" | "standard" | "heavy";
 
+export type ProjectNotificationSetting = "all" | "important" | "off";
+
+export interface SuspendedAutomation {
+  readonly name: string;
+  readonly schedule: string;
+  readonly prompt: string;
+}
+
 export interface ModelSelection {
   readonly providerID: string;
   readonly modelID: string;
@@ -177,6 +185,11 @@ export interface ProjectRecord {
   readonly artifacts: readonly ArtifactRecord[];
   readonly createdAt: number;
   readonly updatedAt: number;
+  readonly archived?: boolean;
+  readonly archivedAt?: number;
+  readonly autoContinueAfterLimit?: boolean;
+  readonly notifications?: ProjectNotificationSetting;
+  readonly suspendedAutomations?: readonly SuspendedAutomation[];
 }
 
 export interface ProjectSummary {
@@ -194,6 +207,10 @@ export interface ProjectSummary {
   readonly reviewCount: number;
   readonly totalThreads: number;
   readonly updatedAt: number;
+  readonly archived?: boolean;
+  readonly archivedAt?: number;
+  readonly autoContinueAfterLimit?: boolean;
+  readonly notifications?: ProjectNotificationSetting;
 }
 
 export interface AttentionThreadItem {

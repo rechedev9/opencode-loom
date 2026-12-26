@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { normalizeOptionalText } from "./forms.ts";
 import { buildProjectHandoffMarkdown } from "./handoff.ts";
+import { parseProjectNotificationSetting } from "./lifecycle.ts";
 import { COORDINATOR_AGENT_ID } from "./prompts.ts";
 import {
   mergeProjectModelTiers,
@@ -83,6 +84,8 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
       const verifyTimeoutRaw = readNumber(rawInput, "verifyTimeoutMs");
       const autoFixCi = readBool(rawInput, "autoFixCi");
       const autoEscalateTier = readBool(rawInput, "autoEscalateTier");
+      const autoContinueAfterLimit = readBool(rawInput, "autoContinueAfterLimit");
+      const notifications = parseProjectNotificationSetting(readString(rawInput, "notifications"));
       const iconInput = readString(rawInput, "icon");
       const colorInput = readString(rawInput, "color");
 
@@ -123,6 +126,11 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
         autoFixCi: autoFixCi !== undefined ? autoFixCi : project.autoFixCi,
         autoEscalateTier:
           autoEscalateTier !== undefined ? autoEscalateTier : project.autoEscalateTier,
+        autoContinueAfterLimit:
+          autoContinueAfterLimit !== undefined
+            ? autoContinueAfterLimit
+            : project.autoContinueAfterLimit,
+        notifications: notifications !== undefined ? notifications : project.notifications,
         updatedAt: nowMs(),
       }));
       if (!updated) {
@@ -145,7 +153,7 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
 
       await deps.syncCoordinatorContext(updated.id);
       await deps.emitChange(updated.id, "project_updated");
-      if (maxConcurrentRaw !== undefined || paused === false) {
+      if (updated.archived !== true && (maxConcurrentRaw !== undefined || paused === false)) {
         await deps.drainProjectQueue(updated.id);
       }
       const snapshot = await store.getSnapshot(updated.id);

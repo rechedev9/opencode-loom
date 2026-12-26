@@ -1,5 +1,6 @@
 import { Rpc } from "@opencode/plugin";
 import { anyObjectSchema } from "./rpc-schema-common.ts";
+import { lifecycleMethodSchemas } from "./rpc-schema-lifecycle.ts";
 import { miscMethodSchemas } from "./rpc-schema-misc.ts";
 import { projectMethodSchemas } from "./rpc-schema-projects.ts";
 import { threadMethodSchemas } from "./rpc-schema-threads.ts";
@@ -10,6 +11,7 @@ export const ProjectsRpc = Rpc.define({
     ...projectMethodSchemas,
     ...threadMethodSchemas,
     ...miscMethodSchemas,
+    ...lifecycleMethodSchemas,
   },
   events: {
     updated: {

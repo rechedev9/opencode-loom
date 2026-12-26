@@ -94,6 +94,7 @@ function renderSidebarProjectRow(
   const folderIcon = resolveProjectIcon(project.icon);
   const folderColor = resolveProjectColor(project.color, project.name);
   const menuAnchorKey = `sidebar-project-menu-${project.id}`;
+  const notificationsMuted = project.notifications === "off";
 
   return ui.row(
     {
@@ -160,7 +161,7 @@ function renderSidebarProjectRow(
                     : []),
                 ]
               : []),
-            ...(project.waitingCount > 0
+            ...(project.waitingCount > 0 && !notificationsMuted
               ? [
                   ui.box({
                     w: 6,
@@ -226,6 +227,17 @@ function renderSidebarProjectRow(
                   title: project.paused ? "Reanudar" : "Pausar",
                   icon: project.paused ? "refresh" : "stop",
                 },
+                {
+                  id: "notifications",
+                  title: "Notificaciones",
+                  icon: "status",
+                },
+                { kind: "separator" },
+                {
+                  id: "toggle-archive",
+                  title: project.archived === true ? "Desarchivar" : "Archivar",
+                  icon: project.archived === true ? "arrow-undo-down" : "archive",
+                },
                 { kind: "separator" },
                 {
                   id: "delete",
@@ -243,6 +255,11 @@ function renderSidebarProjectRow(
               app.handleToggleProjectPin(project);
             } else if (picked === "toggle-pause") {
               app.handleToggleProjectPause(project);
+            } else if (picked === "notifications") {
+              app.handleProjectNotifications(project);
+            } else if (picked === "toggle-archive") {
+              if (project.archived === true) app.handleUnarchiveProject(project);
+              else app.handleArchiveProject(project);
             } else if (picked === "delete") {
               app.handleDeleteProject(project);
             }
@@ -259,19 +276,23 @@ export function registerSidebarSlot(
   callbacks?: SidebarCallbacks,
 ): void {
   const { Sessions, Layout } = app.services;
+  let archivedProjectsOpen = false;
 
   ctx.AddSlot({
     id: "projects-sidebar",
     at: "sidebar.section",
     order: 5,
     render: (view) => {
-      const projects = app.getProjects();
+      const allProjects = app.getProjects();
+      const projects = allProjects.filter((p) => p.archived !== true);
+      const archivedProjects = allProjects.filter((p) => p.archived === true);
       const routedId = Sessions.Routed()?.id;
       const activeProjectId = routedId
         ? app.snapshotsBySession.get(routedId)?.project.id
         : undefined;
       let totalWaiting = 0;
       for (const project of projects) {
+        if (project.notifications === "off") continue;
         totalWaiting += Math.max(0, project.waitingCount);
       }
 
@@ -287,10 +308,10 @@ export function registerSidebarSlot(
         }
       };
 
-      const projectsDigest = projects
+      const projectsDigest = allProjects
         .map(
           (p) =>
-            `${p.id}:${p.pinned ? 1 : 0}:${p.paused ? 1 : 0}:${p.workingCount}:${p.waitingCount}:${p.icon ?? ""}:${p.color ?? ""}:${p.name}`,
+            `${p.id}:${p.pinned ? 1 : 0}:${p.paused ? 1 : 0}:${p.archived === true ? 1 : 0}:${p.notifications ?? "important"}:${p.workingCount}:${p.waitingCount}:${p.icon ?? ""}:${p.color ?? ""}:${p.name}`,
         )
         .join(",");
 
@@ -352,7 +373,7 @@ export function registerSidebarSlot(
                 }),
               ]),
             ]),
-            ...(projects.length === 0
+            ...(allProjects.length === 0
               ? [
                   renderEmptyState({
                     icon: "folder",
@@ -377,6 +398,43 @@ export function registerSidebarSlot(
                   ...unpinnedProjects.map((project) =>
                     renderSidebarProjectRow(view, app, project, activeProjectId),
                   ),
+                  ...(archivedProjects.length > 0
+                    ? [
+                        ui.row(
+                          {
+                            key: "sidebar-archived-toggle",
+                            w: "full",
+                            px: 4,
+                            pt: 6,
+                            pb: 2,
+                            align: "center",
+                            justify: "between",
+                            gap: 4,
+                            radius: 5,
+                            hover: "surface-hover",
+                            cursor: "pointer",
+                            help: `${archivedProjects.length} proyectos archivados`,
+                            onPress: view.Handler(() => {
+                              archivedProjectsOpen = !archivedProjectsOpen;
+                              app.notifyChanged();
+                            }),
+                          },
+                          [
+                            ui.text(`Archivados · ${archivedProjects.length}`, LABEL_MUTED),
+                            ui.icon(archivedProjectsOpen ? "chevron-down" : "chevron-right", {
+                              size: 11,
+                              color: "icon-weaker",
+                              shrink: false,
+                            }),
+                          ],
+                        ),
+                        ...(archivedProjectsOpen
+                          ? archivedProjects.map((project) =>
+                              renderSidebarProjectRow(view, app, project, activeProjectId),
+                            )
+                          : []),
+                      ]
+                    : []),
                 ]),
           ]),
       );

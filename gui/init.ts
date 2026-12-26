@@ -8,6 +8,7 @@ import { registerMessageFooterSlot } from "./footer";
 import { emptyAutomationsState, emptyProjectUsageState, parseModelTiers } from "./format";
 import { formatModelRef, getString } from "./parsers-common";
 import { mergeThreadFromPayload, parseThreadRecord } from "./parsers-threads";
+import { normalizeNotificationSetting, shouldNotifyThreadTransition } from "./notifications";
 import { createRpcBridge, type GuiMaps, type GuiMutableState } from "./rpc-bridge";
 import { registerProjectSettingsDialog } from "./settings";
 import { registerProjectHeaderSlot, registerSidebarSlot } from "./sidebar";
@@ -15,6 +16,7 @@ import { registerNewThreadDialog } from "./thread-list";
 import type {
   DiffCacheEntry,
   ListDensity,
+  ProjectNotificationSetting,
   ProjectSnapshot,
   ProjectSummary,
   ProjectsApp,
@@ -100,6 +102,8 @@ export default plugin.defineWindow((ctx) => {
     settingsCrossProject: false,
     settingsAutoFixCi: false,
     settingsAutoEscalateTier: false,
+    settingsAutoContinueAfterLimit: true,
+    settingsNotifications: "important",
     savingSettings: false,
     addingMemory: false,
     memoryBusyKey: null,
@@ -129,6 +133,7 @@ export default plugin.defineWindow((ctx) => {
   };
 
   const diffCache = new Map<string, DiffCacheEntry>();
+  const lastCoordinatorNotifyAtBySession = new Map<string, number>();
   let liveElapsedTask: TaskHandle | null = null;
 
   const openGroups: Record<string, boolean> = {
@@ -220,9 +225,13 @@ export default plugin.defineWindow((ctx) => {
   function updateAppBadge(): void {
     let totalWaiting = 0;
     if (state.projects.length > 0) {
-      for (const project of state.projects) totalWaiting += Math.max(0, project.waitingCount);
+      for (const project of state.projects) {
+        if (project.notifications === "off") continue;
+        totalWaiting += Math.max(0, project.waitingCount);
+      }
     } else {
       for (const snap of maps.snapshotsByProject.values()) {
+        if (snap.project.notifications === "off") continue;
         for (const thread of snap.threads) {
           if (thread.status === "waiting_on_you") totalWaiting += 1;
         }
@@ -231,19 +240,45 @@ export default plugin.defineWindow((ctx) => {
     App.SetBadge(totalWaiting > 0 ? totalWaiting : 0);
   }
 
+  function maybeNotifyCoordinatorPublished(sessionId: string): void {
+    const snap = maps.snapshotsBySession.get(sessionId);
+    if (!snap || snap.project.coordinatorSessionID !== sessionId) return;
+    if (snap.project.archived === true) return;
+    const level = normalizeNotificationSetting(snap.project.notifications);
+    if (level === "off" || state.windowVisible) return;
+    const now = Date.now();
+    const last = lastCoordinatorNotifyAtBySession.get(sessionId) ?? 0;
+    if (now - last < 30000) return;
+    lastCoordinatorNotifyAtBySession.set(sessionId, now);
+    Notifications.Notify({
+      id: `coordinator-${sessionId}-${now}`,
+      title: `${snap.project.name}: Coordinador`,
+      body: "El Coordinador ha publicado una actualización.",
+      sessionId,
+      variant: "default",
+      sound: true,
+      onClick: () => {
+        Tabs.Open({ sessionId, focus: true });
+        Layout.OpenPanel("overview");
+      },
+    });
+  }
+
   function maybeNotifyThreadTransition(
     projectName: string,
     coordinatorSessionID: string,
     prevStatus: ThreadStatus | undefined,
     thread: ThreadRecord,
     projectInitialized: boolean,
+    notificationSetting: ProjectNotificationSetting | undefined,
   ): void {
     if (!projectInitialized) return;
     const becameWaiting = thread.status === "waiting_on_you" && prevStatus !== "waiting_on_you";
     const finishedAfterWorking =
       prevStatus === "working" &&
       (thread.status === "ready_for_review" || thread.status === "idle" || thread.status === "resolved");
-    if ((!becameWaiting && !finishedAfterWorking) || state.windowVisible) return;
+    if (!shouldNotifyThreadTransition(notificationSetting, becameWaiting, finishedAfterWorking)) return;
+    if (state.windowVisible) return;
 
     Notifications.Notify({
       id: `thread-${thread.id}-${thread.status}-${thread.updatedAt}`,
@@ -260,14 +295,18 @@ export default plugin.defineWindow((ctx) => {
 
   function storeSnapshot(snapshot: ProjectSnapshot): void {
     const projectInitialized = maps.initializedProjects.has(snapshot.project.id);
+    const projectArchived = snapshot.project.archived === true;
     for (const thread of snapshot.threads) {
-      maybeNotifyThreadTransition(
-        snapshot.project.name,
-        snapshot.project.coordinatorSessionID,
-        maps.lastKnownThreadStatuses.get(thread.id),
-        thread,
-        projectInitialized,
-      );
+      if (!projectArchived) {
+        maybeNotifyThreadTransition(
+          snapshot.project.name,
+          snapshot.project.coordinatorSessionID,
+          maps.lastKnownThreadStatuses.get(thread.id),
+          thread,
+          projectInitialized,
+          snapshot.project.notifications,
+        );
+      }
       maps.lastKnownThreadStatuses.set(thread.id, thread.status);
     }
     maps.initializedProjects.add(snapshot.project.id);
@@ -341,6 +380,7 @@ export default plugin.defineWindow((ctx) => {
         maps.lastKnownThreadStatuses.get(merged.id) ?? prev.status,
         merged,
         maps.initializedProjects.has(projectId),
+        snap.project.notifications,
       );
       maps.lastKnownThreadStatuses.set(merged.id, merged.status);
       const nextThreads = snap.threads.map((t, i) => (i === idx ? merged : t));
@@ -427,6 +467,7 @@ export default plugin.defineWindow((ctx) => {
       prevStatus,
       patchedThread,
       maps.initializedProjects.has(matchedProjectId),
+      matchedSnap.project.notifications,
     );
     maps.lastKnownThreadStatuses.set(patchedThread.id, patchedThread.status);
 
@@ -518,6 +559,8 @@ export default plugin.defineWindow((ctx) => {
     settingsVerifyCommandEditor.SetText(snap.project.verifyCommand ?? "");
     state.settingsAutoFixCi = Boolean(snap.project.autoFixCi);
     state.settingsAutoEscalateTier = Boolean(snap.project.autoEscalateTier);
+    state.settingsAutoContinueAfterLimit = snap.project.autoContinueAfterLimit !== false;
+    state.settingsNotifications = normalizeNotificationSetting(snap.project.notifications);
     memoryKeyEditor.SetText("");
     memoryContentEditor.SetText("");
     changed.Fire();
@@ -526,7 +569,7 @@ export default plugin.defineWindow((ctx) => {
   }
 
   const rpc = createRpcBridge({
-    services: { Server, Sessions, Layout, Dialog, Toast, Menu, Links, Models, Workspace, System },
+    services: { Server, Sessions, Tabs, Layout, Dialog, Toast, Menu, Links, Models, Workspace, System },
     editors: {
       replyEditor,
       newThreadTitleEditor,
@@ -761,6 +804,10 @@ export default plugin.defineWindow((ctx) => {
     setSettingsPaused: (value) => { state.settingsPaused = value; changed.Fire(); },
     getSettingsCrossProject: () => state.settingsCrossProject,
     setSettingsCrossProject: (value) => { state.settingsCrossProject = value; changed.Fire(); },
+    getSettingsAutoContinueAfterLimit: () => state.settingsAutoContinueAfterLimit,
+    setSettingsAutoContinueAfterLimit: (value) => { state.settingsAutoContinueAfterLimit = value; changed.Fire(); },
+    getSettingsNotifications: () => state.settingsNotifications,
+    setSettingsNotifications: (value) => { state.settingsNotifications = value; changed.Fire(); },
     isSavingSettings: () => state.savingSettings,
     isAddingMemory: () => state.addingMemory,
     getMemoryBusyKey: () => state.memoryBusyKey,
@@ -790,6 +837,10 @@ export default plugin.defineWindow((ctx) => {
     loadProjectUsage: rpc.loadProjectUsage,
     handleToggleProjectPin: rpc.handleToggleProjectPin,
     handleToggleProjectPause: rpc.handleToggleProjectPause,
+    handleArchiveProject: rpc.handleArchiveProject,
+    handleUnarchiveProject: rpc.handleUnarchiveProject,
+    handleProjectNotifications: rpc.handleProjectNotifications,
+    handleRestartCoordinator: rpc.handleRestartCoordinator,
     handleDeleteProject: rpc.handleDeleteProject,
     handleDeleteThread: rpc.handleDeleteThread,
     openThreadModelPicker: rpc.openThreadModelPicker,
@@ -825,6 +876,11 @@ export default plugin.defineWindow((ctx) => {
     applyIncrementalThreadPatch,
     getOpenThreadForActiveProject,
     fireTimeline,
+    onSessionEvent: (sessionId, eventType) => {
+      if (eventType === "session.idle" || eventType === "session.execution.succeeded") {
+        maybeNotifyCoordinatorPublished(sessionId);
+      }
+    },
   });
 
   Models.Changed.Connect(() => { state.modelsCatalogVersion += 1; fireAllUi(); });
@@ -888,6 +944,10 @@ export default plugin.defineWindow((ctx) => {
     setAutoFixCi: (value) => { state.settingsAutoFixCi = value; changed.Fire(); },
     getAutoEscalateTier: () => state.settingsAutoEscalateTier,
     setAutoEscalateTier: (value) => { state.settingsAutoEscalateTier = value; changed.Fire(); },
+    getAutoContinueAfterLimit: () => state.settingsAutoContinueAfterLimit,
+    setAutoContinueAfterLimit: (value) => { state.settingsAutoContinueAfterLimit = value; changed.Fire(); },
+    getNotifications: () => state.settingsNotifications,
+    setNotifications: (value) => { state.settingsNotifications = value; changed.Fire(); },
     getProjectIcon: () => state.settingsIcon,
     setProjectIcon: (value) => { state.settingsIcon = value; changed.Fire(); },
     getProjectColor: () => state.settingsColor,

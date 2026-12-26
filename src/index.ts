@@ -1,6 +1,11 @@
 import { Plugin } from "@opencode/plugin";
 import { createEventHandler } from "./events.ts";
 import {
+  buildRateLimitWaitingPatch,
+  isAutoContinueAfterLimitEnabled,
+} from "./lifecycle.ts";
+import { createLifecycleRuntime } from "./lifecycle-runtime.ts";
+import {
   createCoordinatorNotifier,
 } from "./notify.ts";
 import {
@@ -281,6 +286,16 @@ export async function setupProjectsPlugin(
     refreshProjectPrStatus,
   } = projectRuntime;
 
+  const lifecycleRuntime = createLifecycleRuntime({
+    ctx,
+    store,
+    nowMs,
+    emitChange,
+    syncCoordinatorContext,
+    automation: ctx.experimental?.automation,
+  });
+  const { archiveProject, unarchiveProject, restartCoordinator } = lifecycleRuntime;
+
   const agentReg = await ctx.agent.transform((editor) => {
     editor.update(COORDINATOR_AGENT_ID, (agent) => {
       agent.description = "Project Coordinator that orchestrates parallel worker threads";
@@ -446,7 +461,7 @@ export async function setupProjectsPlugin(
       try {
         if (!event.sessionID) return;
         const project = await store.findProjectBySession(event.sessionID);
-        if (!project) return;
+        if (!project || project.archived === true) return;
         if (event.sessionID === project.coordinatorSessionID) {
           const snapshot = await store.getSnapshot(project.id);
           if (!snapshot) return;
@@ -478,6 +493,16 @@ export async function setupProjectsPlugin(
       const retryAfterDelay = event.error.retryAfterMs !== undefined && Number.isFinite(event.error.retryAfterMs) ? Math.max(0, event.error.retryAfterMs) : undefined;
       const now = nowMs();
       const rateLimitedUntil = now + (decisionDelay ?? retryAfterDelay ?? DEFAULT_RATE_LIMIT_DELAY_MS);
+      const project = await store.getProject(found.projectID);
+      if (project && !isAutoContinueAfterLimitEnabled(project)) {
+        event.decision = { retry: false };
+        const pausedForLimit = await store.mutateThread(found.id, (current) =>
+          buildRateLimitWaitingPatch(current, now, rateLimitedUntil),
+        );
+        if (!pausedForLimit) return;
+        await emitChange(pausedForLimit.projectID, "thread_rate_limited", pausedForLimit.id, pausedForLimit);
+        return;
+      }
       const updated = await store.mutateThread(found.id, (current) =>
         current.status !== "working" ? undefined : { ...current, rateLimitedUntil, subtitle: "Esperando reset de cuota (429)", updatedAt: now },
       );
@@ -521,6 +546,7 @@ export async function setupProjectsPlugin(
     clearCollisionsWithThread, drainProjectQueue, markTurnStarted: state.markTurnStarted,
     setStepStartedAt: state.setStepStartedAt,
     getStepStartedAt: state.getStepStartedAt,
+    archiveProject, unarchiveProject, restartCoordinator,
   });
   const registeredRpc = rpcReg;
   disposables.push(() => registeredRpc.dispose());
@@ -539,26 +565,50 @@ export async function setupProjectsPlugin(
     promptWithSessionRecovery,
   });
 
+  let disposed = false;
+  const inFlightEvents = new Set<Promise<void>>();
+  const handleEventTracked = async (event: { readonly type: string }): Promise<void> => {
+    if (disposed) return;
+    const promise = (async () => {
+      try {
+        await handleEvent(event);
+      } catch {
+        /* Isolate per-event errors. */
+      }
+    })();
+    inFlightEvents.add(promise);
+    try {
+      await promise;
+    } finally {
+      inFlightEvents.delete(promise);
+    }
+  };
+
   void (async () => {
     let backoffMs = MIN_RECONNECT_BACKOFF_MS;
-    while (!controller.signal.aborted) {
+    while (!disposed && !controller.signal.aborted) {
       try {
         for await (const event of ctx.event.subscribe({ types: TRACKED_EVENT_TYPES, signal: controller.signal })) {
           backoffMs = MIN_RECONNECT_BACKOFF_MS;
-          try { await handleEvent(event); } catch { /* Isolate per-event errors. */ }
+          if (disposed || controller.signal.aborted) break;
+          await handleEventTracked(event);
+          if (disposed || controller.signal.aborted) break;
         }
-        if (controller.signal.aborted) break;
-      } catch { if (controller.signal.aborted) break; }
+        if (disposed || controller.signal.aborted) break;
+      } catch {
+        if (disposed || controller.signal.aborted) break;
+      }
       await sleepWithSignal(backoffMs, controller.signal);
       backoffMs = Math.min(MAX_RECONNECT_BACKOFF_MS, backoffMs * 2);
     }
   })();
 
   const forEachOwnedProject = async (fn: (project: ProjectRecord) => Promise<void>): Promise<void> => {
-    if (controller.signal.aborted) return;
+    if (disposed || controller.signal.aborted) return;
     try {
       for (const project of await store.listProjects()) {
-        if (controller.signal.aborted) return;
+        if (disposed || controller.signal.aborted) return;
+        if (project.archived === true) continue;
         if (!isSameDir(ctx.location.directory, project.directory)) continue;
         try { await fn(project); } catch { /* Continue checking remaining projects. */ }
       }
@@ -647,9 +697,16 @@ export async function setupProjectsPlugin(
   scheduleInterval(wakeExpiredSnoozedThreads, snoozeCheckIntervalMs);
 
   return async () => {
-    await notifier.dispose();
+    if (disposed) {
+      if (inFlightEvents.size > 0) await Promise.allSettled([...inFlightEvents]);
+      return;
+    }
+    disposed = true;
+    controller.abort();
+    if (inFlightEvents.size > 0) await Promise.allSettled([...inFlightEvents]);
     for (const dispose of disposables.reverse()) await dispose();
     if (backgroundTasks.size > 0) await Promise.allSettled([...backgroundTasks]);
+    await notifier.dispose();
     try { await store.flush(); } catch { /* Ignore trailing soft flush errors on shutdown. */ }
   };
 }

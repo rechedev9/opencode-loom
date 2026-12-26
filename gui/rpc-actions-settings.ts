@@ -8,6 +8,8 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
   const {
     Server,
     Sessions,
+    Tabs,
+    Layout,
     Dialog,
     Toast,
     editors,
@@ -171,6 +173,112 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     });
   }
 
+  function handleArchiveProject(project: ProjectSummary): void {
+    task.spawn(async () => {
+      const confirmed = await Dialog.ConfirmAsync({
+        title: `Archivar "${project.name}"`,
+        body: "Se detendrán los hilos en curso y el proyecto se ocultará de la barra lateral. Podrás recuperarlo desde Archivados.",
+        confirmLabel: "Archivar",
+        cancelLabel: "Cancelar",
+      });
+      if (!confirmed) return;
+      const res = await Server.RpcAsync<unknown>("projects", "archiveProject", { projectID: project.id });
+      if (!res.ok) {
+        toastError(res.error ?? "No se pudo archivar el proyecto");
+        return;
+      }
+      storeSnapshotFromJson(res.json);
+      toastOk(`Proyecto "${project.name}" archivado`);
+      refreshAll();
+    });
+  }
+
+  function handleUnarchiveProject(project: ProjectSummary): void {
+    task.spawn(async () => {
+      const res = await Server.RpcAsync<unknown>("projects", "unarchiveProject", { projectID: project.id });
+      if (!res.ok) {
+        toastError(res.error ?? "No se pudo desarchivar el proyecto");
+        return;
+      }
+      storeSnapshotFromJson(res.json);
+      toastOk(`Proyecto "${project.name}" desarchivado`);
+      refreshAll();
+    });
+  }
+
+  function handleProjectNotifications(project: ProjectSummary): void {
+    task.spawn(async () => {
+      const current = project.notifications ?? "important";
+      const picked = await Dialog.SelectAsync({
+        title: `Notificaciones de "${project.name}"`,
+        body: "Elige cuándo quieres recibir avisos de este proyecto:",
+        options: [
+          {
+            value: "all",
+            label: "Todas",
+            description: "Cada turno terminado, fallos y avisos que necesiten tu respuesta.",
+          },
+          {
+            value: "important",
+            label: "Importantes",
+            description: "Cuando el Coordinador publica, un hilo falla o necesita tu respuesta.",
+          },
+          {
+            value: "off",
+            label: "Desactivadas",
+            description: "Sin avisos de escritorio ni punto rojo.",
+          },
+        ],
+      });
+      if (!picked || picked === current) return;
+      const res = await Server.RpcAsync<unknown>("projects", "updateProject", {
+        projectID: project.id,
+        notifications: picked,
+      });
+      if (!res.ok) {
+        toastError(res.error ?? "No se pudieron guardar las notificaciones");
+        return;
+      }
+      storeSnapshotFromJson(res.json);
+      toastOk("Notificaciones actualizadas");
+      refreshAll();
+    });
+  }
+
+  function handleRestartCoordinator(snap: ProjectSnapshot): void {
+    task.spawn(async () => {
+      const confirmed = await Dialog.ConfirmAsync({
+        title: `Reiniciar Claude en "${snap.project.name}"`,
+        body: "Se creará una sesión nueva de Coordinador. Los hilos, la memoria y los artefactos se conservan; la conversación anterior seguirá en su pestaña.",
+        confirmLabel: "Reiniciar Claude",
+        cancelLabel: "Cancelar",
+      });
+      if (!confirmed) return;
+      const previousCoordinatorSessionID = snap.project.coordinatorSessionID;
+      const res = await Server.RpcAsync<unknown>("projects", "restartCoordinator", {
+        projectID: snap.project.id,
+      });
+      if (!res.ok) {
+        toastError(res.error ?? "No se pudo reiniciar el Coordinador");
+        return;
+      }
+      const nextSnap = storeSnapshotFromJson(res.json);
+      if (!nextSnap) {
+        toastError("No se pudo recargar el proyecto tras reiniciar el Coordinador");
+        return;
+      }
+      if (previousCoordinatorSessionID !== nextSnap.project.coordinatorSessionID) {
+        maps.snapshotsBySession.delete(previousCoordinatorSessionID);
+      }
+      maps.snapshotsByProject.set(nextSnap.project.id, nextSnap);
+      Dialog.Close();
+      Tabs.Open({ sessionId: nextSnap.project.coordinatorSessionID, focus: true });
+      Layout.OpenPanel("overview");
+      toastOk("Coordinador reiniciado");
+      refreshAll(nextSnap.project.coordinatorSessionID);
+    });
+  }
+
   function handleDeleteProject(project: ProjectSummary): void {
     task.spawn(async () => {
       const confirmed = await Dialog.ConfirmAsync({
@@ -242,6 +350,8 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     const verifyCommand = editors.settingsVerifyCommandEditor.Text().trim();
     const autoFixCi = state.settingsAutoFixCi;
     const autoEscalateTier = state.settingsAutoEscalateTier;
+    const autoContinueAfterLimit = state.settingsAutoContinueAfterLimit;
+    const notifications = state.settingsNotifications;
     const icon = state.settingsIcon.trim();
     const color = state.settingsColor.trim();
 
@@ -252,6 +362,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
         const updateWithAppearance: Record<string, unknown> = {
           projectID, name, goal, instructions, pinned, paused, coordinatorModel, threadModel,
           modelTiers, allowCrossProjectMessaging, maxConcurrentThreads, verifyCommand, autoFixCi, autoEscalateTier,
+          autoContinueAfterLimit, notifications,
           ...(icon ? { icon } : {}),
           ...(color ? { color } : {}),
         };
@@ -260,6 +371,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
           res = await Server.RpcAsync<unknown>("projects", "updateProject", {
             projectID, name, goal, instructions, pinned, paused, coordinatorModel, threadModel,
             modelTiers, allowCrossProjectMessaging, maxConcurrentThreads, verifyCommand, autoFixCi, autoEscalateTier,
+            autoContinueAfterLimit, notifications,
           });
         }
         if (!res.ok && res.status === 400) {
@@ -378,6 +490,10 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     handleDeleteAutomation,
     handleToggleProjectPin,
     handleToggleProjectPause,
+    handleArchiveProject,
+    handleUnarchiveProject,
+    handleProjectNotifications,
+    handleRestartCoordinator,
     handleDeleteProject,
     handleSaveProjectSettings,
     handleWriteMemory,

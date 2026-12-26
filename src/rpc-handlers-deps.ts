@@ -11,6 +11,7 @@ import type {
   ProjectAutomationInfo,
   ProjectModelTiers,
   ProjectRecord,
+  ProjectSnapshot,
   ThreadRecord,
   TokenCostSummary,
   WorkspaceOverview,
@@ -86,6 +87,9 @@ export interface ProjectsRpcDeps {
   readonly markTurnStarted: (threadID: string, timestamp?: number) => void;
   readonly setStepStartedAt: (threadID: string, timestamp: number) => void;
   readonly getStepStartedAt: (threadID: string) => number | undefined;
+  readonly archiveProject: (projectID: string) => Promise<ProjectSnapshot | undefined>;
+  readonly unarchiveProject: (projectID: string) => Promise<ProjectSnapshot | undefined>;
+  readonly restartCoordinator: (projectID: string) => Promise<ProjectSnapshot | undefined>;
 }
 
 export type ProjectsRpcMethod = keyof typeof ProjectsRpc.methods;

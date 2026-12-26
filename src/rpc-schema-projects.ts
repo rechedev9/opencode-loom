@@ -91,6 +91,8 @@ export const projectMethodSchemas = defineSchema({
         verifyTimeoutMs: { type: "number" },
         autoFixCi: { type: "boolean" },
         autoEscalateTier: { type: "boolean" },
+        autoContinueAfterLimit: { type: "boolean" },
+        notifications: { type: "string", enum: ["all", "important", "off"] },
       },
       required: ["projectID"],
       additionalProperties: false,

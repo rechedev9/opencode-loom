@@ -2,6 +2,25 @@
 
 All notable changes to `opencode-loom` are documented in this file.
 
+## [0.11.0] - 2026-12-26
+
+### Added
+- **Suggested threads:** coordinator-only `project_suggest_threads` stores proposals on the project; the Overview panel shows "Hilos sugeridos · N" with start, "Iniciar todos" and dismiss (`startSuggestedThread`, `startAllSuggestedThreads`, `dismissSuggestedThread`).
+- **Thread start mode:** per-project `threadStartMode` (`auto` | `propose`) in Settings > General, injected into the coordinator context.
+- **First-turn setup:** a new git-repository project asks the coordinator to explore with a `fast` thread and call `project_propose_setup`; the "Recomendaciones de configuración" card applies the checked items (`applySetupRecommendations`).
+- **Cross-project approvals:** the first message between two projects waits for "Permitir una vez" / "Permitir siempre" / "Denegar" (`decideCrossProjectMessage`); "always" stores the pair in both projects' `crossProjectAllowList`, cleared when messaging is turned off.
+- **External project access:** `allowExternalAccess` setting plus `project_read_project` and `project_manage_external_thread` (stop, rename, resolve, reopen), gated by the same approval card. Everything that crosses projects is redacted.
+- **Archive projects:** `archiveProject` / `unarchiveProject` stop working threads, suspend automations, and hide the project from the sidebar, home and Mission Control, with a collapsed "Archivados · N" section.
+- **Restart coordinator:** `restartCoordinator` creates a fresh coordinator session and keeps threads, memory and artifacts (Settings > Advanced > "Reiniciar Claude").
+- **Usage-limit behaviour:** `autoContinueAfterLimit` (default on); when off, a rate-limited thread waits in `waiting_on_you` with "Límite de uso alcanzado".
+- **Per-project notifications:** `notifications` (`all` | `important` | `off`) drives desktop notices and panel dots.
+
+### Fixed
+- **Plugin dispose race:** cleanup waits for in-flight event handlers before `store.flush()` and ignores events that arrive after dispose.
+
+### Changed
+- Split `src/rpc.ts` into `src/rpc-schema-*.ts` and `gui/parsers.ts` into `gui/parsers-*.ts`; settings accessors moved to `gui/settings-state.ts`. Suite is now 131 tests.
+
 ## [0.10.0] - 2026-12-25
 
 ### Added

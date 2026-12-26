@@ -1,6 +1,9 @@
 import ui from "@opencode/ui";
 import { emptyProjectUsageState, emptyTimelineState } from "./format";
-import { extractPendingForms, extractPendingPermissions, formatModelRef, getBool, getProp, isProjectSnapshot, isProjectSummaryList, mergePendingForms, mergePermissions, parseActiveStep, parseProjectUsagePayload, parseTimelineMessages, parseTimelineTodos, unwrapRpc } from "./parsers";
+import { formatModelRef, getBool, getProp, isProjectSnapshot, isProjectSummaryList, unwrapRpc } from "./parsers-common";
+import { parseProjectUsagePayload } from "./parsers-projects";
+import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
+import { parseActiveStep, parseTimelineMessages, parseTimelineTodos } from "./parsers-timeline";
 import { createSettingsActions } from "./rpc-actions-settings";
 import { createThreadActions } from "./rpc-actions-threads";
 import type { ProjectTemplateId } from "./templates";

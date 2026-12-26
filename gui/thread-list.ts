@@ -1,7 +1,8 @@
 import ui from "@opencode/ui";
 import { GROUP_ORDER, LABEL_FIELD, LABEL_MUTED } from "./constants";
 import { formatCountdown, formatQueuedLabel, formatRelativeTime, formatSnoozedUntilLabel, getPrStatusColor, renderEmptyState, statusIcon } from "./format";
-import { formatModelRef, extractPendingForms, extractPendingPermissions, isModelTier, mergePendingForms, mergePermissions } from "./parsers";
+import { formatModelRef, isModelTier } from "./parsers-common";
+import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
 import { filterModeLabel, matchesThreadFilter, renderCompactPrBadge, renderPrListIndicator, sortModeLabel, sortThreads } from "./thread-list-toolbar";
 import { renderFormCard, renderPermissionCard } from "./thread-cards";
 import type {

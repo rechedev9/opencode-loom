@@ -3,7 +3,7 @@ import { renderArtifactPreview } from "./artifact-viewer";
 import { TEXT_FAINT } from "./constants";
 import { renderAutomationsTab, renderContextTab, type ContextViewCallbacks } from "./context-view";
 import { renderMissionControlView } from "./mission-control";
-import { getProp, isProjectSnapshot, unwrapRpc } from "./parsers";
+import { getProp, isProjectSnapshot, unwrapRpc } from "./parsers-common";
 import { renderConnectionBanner, type createRpcBridge, type GuiMaps, type GuiMutableState } from "./rpc-bridge";
 import { resolveProjectColor, resolveProjectIcon } from "./sidebar";
 import { renderThreadDetail } from "./thread-detail";

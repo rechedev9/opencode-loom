@@ -3,7 +3,8 @@ import { LABEL_MUTED, TEXT_HINT } from "./constants";
 import { renderChecklistCard, renderCollisionsBanner, renderFormCard, renderPermissionCard } from "./thread-cards";
 import { renderThreadChangesView } from "./thread-changes";
 import { emptyTimelineState, formatCountdown, formatDayTimeHeader, formatElapsedTime, formatPrBadgeText, formatQueuedLabel, formatRelativeTime, formatShortModelName, formatSnoozedUntilLabel, getPrPillFill, getPrStatusColor, getPrStatusTone, statusIcon } from "./format";
-import { extractPendingForms, extractPendingPermissions, formatModelRef, mergePendingForms, mergePermissions } from "./parsers";
+import { formatModelRef } from "./parsers-common";
+import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
 import type {
   ProjectSnapshot,
   ProjectsApp,

@@ -17,6 +17,7 @@ const dtsPath = path.join(
   "opencode.d.ts",
 );
 const rpcPath = path.join(repoRoot, "src", "rpc.ts");
+const srcDir = path.join(repoRoot, "src");
 
 interface GuiSourceFile {
   relPath: string;
@@ -28,6 +29,11 @@ interface RpcMethodSpec {
   inputProps: Set<string>;
   required: string[];
   additionalProperties: boolean;
+}
+
+interface RpcImportBinding {
+  readonly filePath: string;
+  readonly importedName: string;
 }
 
 function getLine(sf: ts.SourceFile, node: ts.Node): number {
@@ -77,10 +83,140 @@ function loadBuiltinIconNames(): Set<string> {
   return icons;
 }
 
+function parseTsFile(fullPath: string): ts.SourceFile {
+  const source = fs.readFileSync(fullPath, "utf8");
+  return ts.createSourceFile(fullPath, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+}
+
+function collectRpcImportBindings(
+  sf: ts.SourceFile,
+  fromDir: string,
+): Map<string, RpcImportBinding> {
+  const bindings = new Map<string, RpcImportBinding>();
+  for (const statement of sf.statements) {
+    if (!ts.isImportDeclaration(statement)) continue;
+    if (!ts.isStringLiteral(statement.moduleSpecifier)) continue;
+    const specifier = statement.moduleSpecifier.text;
+    if (!specifier.startsWith(".")) continue;
+    const clause = statement.importClause;
+    if (!clause) continue;
+    const named = clause.namedBindings;
+    if (!named || !ts.isNamedImports(named)) continue;
+    const filePath = path.resolve(fromDir, specifier);
+    for (const element of named.elements) {
+      const importedName = element.propertyName ? element.propertyName.text : element.name.text;
+      bindings.set(element.name.text, { filePath, importedName });
+    }
+  }
+  return bindings;
+}
+
+function findExportedVariableInitializer(
+  sf: ts.SourceFile,
+  name: string,
+): ts.Expression | undefined {
+  for (const statement of sf.statements) {
+    if (!ts.isVariableStatement(statement)) continue;
+    const exported =
+      statement.modifiers?.some((mod) => mod.kind === ts.SyntaxKind.ExportKeyword) ?? false;
+    if (!exported) continue;
+    for (const declaration of statement.declarationList.declarations) {
+      if (ts.isIdentifier(declaration.name) && declaration.name.text === name) {
+        return declaration.initializer;
+      }
+    }
+  }
+  return undefined;
+}
+
+function unwrapSchemaObjectLiteral(expr: ts.Expression): ts.ObjectLiteralExpression | undefined {
+  if (ts.isObjectLiteralExpression(expr)) return expr;
+  if (ts.isParenthesizedExpression(expr)) return unwrapSchemaObjectLiteral(expr.expression);
+  if (ts.isCallExpression(expr) && expr.arguments.length > 0) {
+    const first = expr.arguments[0];
+    if (first && ts.isObjectLiteralExpression(first)) return first;
+  }
+  return undefined;
+}
+
+function parseRpcMethodSpec(obj: ts.ObjectLiteralExpression): RpcMethodSpec {
+  const inputProps = new Set<string>();
+  const required: string[] = [];
+  let additionalProperties = true;
+
+  for (const field of obj.properties) {
+    if (!ts.isPropertyAssignment(field) || getPropertyNameText(field.name) !== "input") {
+      continue;
+    }
+    if (ts.isIdentifier(field.initializer) && field.initializer.text === "emptyInputSchema") {
+      additionalProperties = false;
+      continue;
+    }
+    if (!ts.isObjectLiteralExpression(field.initializer)) continue;
+    for (const schemaProp of field.initializer.properties) {
+      if (!ts.isPropertyAssignment(schemaProp)) continue;
+      const schemaKey = getPropertyNameText(schemaProp.name);
+      if (schemaKey === "properties" && ts.isObjectLiteralExpression(schemaProp.initializer)) {
+        for (const propDef of schemaProp.initializer.properties) {
+          if (ts.isPropertyAssignment(propDef)) {
+            const key = getPropertyNameText(propDef.name);
+            if (key) inputProps.add(key);
+          }
+        }
+      } else if (schemaKey === "required" && ts.isArrayLiteralExpression(schemaProp.initializer)) {
+        for (const elem of schemaProp.initializer.elements) {
+          if (ts.isStringLiteral(elem)) {
+            required.push(elem.text);
+          }
+        }
+      } else if (schemaKey === "additionalProperties") {
+        if (schemaProp.initializer.kind === ts.SyntaxKind.FalseKeyword) {
+          additionalProperties = false;
+        }
+      }
+    }
+  }
+
+  return { inputProps, required, additionalProperties };
+}
+
+function collectMethodsFromObjectLiteral(
+  obj: ts.ObjectLiteralExpression,
+  importBindings: Map<string, RpcImportBinding>,
+  methods: Map<string, RpcMethodSpec>,
+  sourceCache: Map<string, ts.SourceFile>,
+): void {
+  for (const methodProp of obj.properties) {
+    if (ts.isPropertyAssignment(methodProp) && ts.isObjectLiteralExpression(methodProp.initializer)) {
+      const methodName = getPropertyNameText(methodProp.name);
+      if (!methodName) continue;
+      methods.set(methodName, parseRpcMethodSpec(methodProp.initializer));
+      continue;
+    }
+    if (!ts.isSpreadAssignment(methodProp)) continue;
+    const expr = methodProp.expression;
+    if (!ts.isIdentifier(expr)) continue;
+    const binding = importBindings.get(expr.text);
+    if (!binding) continue;
+    let moduleSf = sourceCache.get(binding.filePath);
+    if (!moduleSf) {
+      moduleSf = parseTsFile(binding.filePath);
+      sourceCache.set(binding.filePath, moduleSf);
+    }
+    const initializer = findExportedVariableInitializer(moduleSf, binding.importedName);
+    if (!initializer) continue;
+    const nestedObject = unwrapSchemaObjectLiteral(initializer);
+    if (!nestedObject) continue;
+    const nestedBindings = collectRpcImportBindings(moduleSf, path.dirname(binding.filePath));
+    collectMethodsFromObjectLiteral(nestedObject, nestedBindings, methods, sourceCache);
+  }
+}
+
 function loadRpcMethodSpecs(): Map<string, RpcMethodSpec> {
-  const rpcSource = fs.readFileSync(rpcPath, "utf8");
-  const rpcSf = ts.createSourceFile(rpcPath, rpcSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const rpcSf = parseTsFile(rpcPath);
+  const importBindings = collectRpcImportBindings(rpcSf, srcDir);
   const methods = new Map<string, RpcMethodSpec>();
+  const sourceCache = new Map<string, ts.SourceFile>();
 
   function visit(node: ts.Node): void {
     if (
@@ -88,58 +224,7 @@ function loadRpcMethodSpecs(): Map<string, RpcMethodSpec> {
       getPropertyNameText(node.name) === "methods" &&
       ts.isObjectLiteralExpression(node.initializer)
     ) {
-      for (const methodProp of node.initializer.properties) {
-        if (
-          !ts.isPropertyAssignment(methodProp) ||
-          !ts.isObjectLiteralExpression(methodProp.initializer)
-        ) {
-          continue;
-        }
-        const methodName = getPropertyNameText(methodProp.name);
-        if (!methodName) continue;
-
-        const inputProps = new Set<string>();
-        const required: string[] = [];
-        let additionalProperties = true;
-
-        for (const field of methodProp.initializer.properties) {
-          if (!ts.isPropertyAssignment(field) || getPropertyNameText(field.name) !== "input") {
-            continue;
-          }
-          if (ts.isIdentifier(field.initializer) && field.initializer.text === "emptyInputSchema") {
-            additionalProperties = false;
-            continue;
-          }
-          if (!ts.isObjectLiteralExpression(field.initializer)) continue;
-          for (const schemaProp of field.initializer.properties) {
-            if (!ts.isPropertyAssignment(schemaProp)) continue;
-            const schemaKey = getPropertyNameText(schemaProp.name);
-            if (schemaKey === "properties" && ts.isObjectLiteralExpression(schemaProp.initializer)) {
-              for (const propDef of schemaProp.initializer.properties) {
-                if (ts.isPropertyAssignment(propDef)) {
-                  const key = getPropertyNameText(propDef.name);
-                  if (key) inputProps.add(key);
-                }
-              }
-            } else if (
-              schemaKey === "required" &&
-              ts.isArrayLiteralExpression(schemaProp.initializer)
-            ) {
-              for (const elem of schemaProp.initializer.elements) {
-                if (ts.isStringLiteral(elem)) {
-                  required.push(elem.text);
-                }
-              }
-            } else if (schemaKey === "additionalProperties") {
-              if (schemaProp.initializer.kind === ts.SyntaxKind.FalseKeyword) {
-                additionalProperties = false;
-              }
-            }
-          }
-        }
-
-        methods.set(methodName, { inputProps, required, additionalProperties });
-      }
+      collectMethodsFromObjectLiteral(node.initializer, importBindings, methods, sourceCache);
       return;
     }
     ts.forEachChild(node, visit);

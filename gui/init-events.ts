@@ -1,5 +1,5 @@
 import { emptyTimelineState } from "./format";
-import { extractEventSessionId, getNumber, getProp, getString } from "./parsers";
+import { extractEventSessionId, getNumber, getProp, getString } from "./parsers-common";
 import type { GuiMaps, GuiMutableState } from "./rpc-bridge";
 import type { ThreadRecord } from "./types";
 

@@ -1,4 +1,4 @@
-import { getProp, isProjectSnapshot, unwrapRpc } from "./parsers";
+import { getProp, isProjectSnapshot, unwrapRpc } from "./parsers-common";
 import type { createRpcBridge, GuiMaps, GuiMutableState } from "./rpc-bridge";
 import type { ListDensity, ProjectSnapshot, ThreadRecord } from "./types";
 

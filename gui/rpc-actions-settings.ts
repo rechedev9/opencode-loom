@@ -1,6 +1,7 @@
 import type { RpcBridgeActionContext } from "./rpc-bridge";
 import { emptyAutomationsState } from "./format";
-import { parseAutomationsPayload, parseWorkspaceOverview, unwrapRpc } from "./parsers";
+import { unwrapRpc } from "./parsers-common";
+import { parseAutomationsPayload, parseWorkspaceOverview } from "./parsers-projects";
 import type { ProjectSnapshot, ProjectSummary } from "./types";
 
 export function createSettingsActions(ctx: RpcBridgeActionContext) {

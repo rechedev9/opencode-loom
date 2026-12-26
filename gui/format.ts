@@ -1,5 +1,5 @@
 import ui from "@opencode/ui";
-import { formatModelRef, getProp } from "./parsers";
+import { formatModelRef, getProp } from "./parsers-common";
 import type {
   AutomationsState,
   ContextItem,

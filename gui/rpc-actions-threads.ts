@@ -5,7 +5,7 @@ import {
   parseModelTiers,
   resolveTargetPath,
 } from "./format";
-import { formatModelRef, getArray, getBool, getNumber, getProp, getString, unwrapRpc } from "./parsers";
+import { formatModelRef, getArray, getBool, getNumber, getProp, getString, unwrapRpc } from "./parsers-common";
 import type { ArtifactRecord, ContextItem, ThreadRecord } from "./types";
 
 export function createThreadActions(ctx: RpcBridgeActionContext) {

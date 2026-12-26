@@ -12,6 +12,8 @@ const COORDINATOR_ONLY_TOOLS = new Set<string>([
   "project_resolve_thread",
   "project_cleanup_threads",
   "project_message_project",
+  "project_read_project",
+  "project_manage_external_thread",
   "project_schedule_task",
   "project_snooze_thread",
 ]);

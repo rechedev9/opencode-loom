@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin";
+import { createCrossProjectService } from "./cross-project.ts";
 import { createEventHandler } from "./events.ts";
 import {
   createCoordinatorNotifier,
@@ -281,6 +282,17 @@ export async function setupProjectsPlugin(
     refreshProjectPrStatus,
   } = projectRuntime;
 
+  const crossProject = createCrossProjectService({
+    store,
+    nowMs,
+    loopGuard: crossProjectLoopGuard,
+    session: ctx.session,
+    syncCoordinatorContext,
+    emitChange,
+    clearCollisionsWithThread,
+    drainProjectQueue,
+  });
+
   const agentReg = await ctx.agent.transform((editor) => {
     editor.update(COORDINATOR_AGENT_ID, (agent) => {
       agent.description = "Project Coordinator that orchestrates parallel worker threads";
@@ -347,7 +359,7 @@ export async function setupProjectsPlugin(
   }
 
   const toolReg = await registerProjectTools(ctx.tool, {
-    store, nowMs, crossProjectLoopGuard,
+    store, nowMs, crossProject,
     session: {
       context: ctx.session.context.bind(ctx.session),
       synthetic: ctx.session.synthetic.bind(ctx.session),
@@ -521,6 +533,7 @@ export async function setupProjectsPlugin(
     clearCollisionsWithThread, drainProjectQueue, markTurnStarted: state.markTurnStarted,
     setStepStartedAt: state.setStepStartedAt,
     getStepStartedAt: state.getStepStartedAt,
+    crossProject,
   });
   const registeredRpc = rpcReg;
   disposables.push(() => registeredRpc.dispose());

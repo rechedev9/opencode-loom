@@ -98,6 +98,7 @@ export default plugin.defineWindow((ctx) => {
     settingsPinned: true,
     settingsPaused: false,
     settingsCrossProject: false,
+    settingsExternalAccess: false,
     settingsAutoFixCi: false,
     settingsAutoEscalateTier: false,
     savingSettings: false,
@@ -515,6 +516,7 @@ export default plugin.defineWindow((ctx) => {
     state.settingsIcon = snap.project.icon ?? "folder";
     state.settingsColor = snap.project.color ?? "";
     state.settingsCrossProject = Boolean(snap.project.allowCrossProjectMessaging);
+    state.settingsExternalAccess = Boolean(snap.project.allowExternalAccess);
     settingsVerifyCommandEditor.SetText(snap.project.verifyCommand ?? "");
     state.settingsAutoFixCi = Boolean(snap.project.autoFixCi);
     state.settingsAutoEscalateTier = Boolean(snap.project.autoEscalateTier);
@@ -761,6 +763,8 @@ export default plugin.defineWindow((ctx) => {
     setSettingsPaused: (value) => { state.settingsPaused = value; changed.Fire(); },
     getSettingsCrossProject: () => state.settingsCrossProject,
     setSettingsCrossProject: (value) => { state.settingsCrossProject = value; changed.Fire(); },
+    getSettingsExternalAccess: () => state.settingsExternalAccess,
+    setSettingsExternalAccess: (value) => { state.settingsExternalAccess = value; changed.Fire(); },
     isSavingSettings: () => state.savingSettings,
     isAddingMemory: () => state.addingMemory,
     getMemoryBusyKey: () => state.memoryBusyKey,
@@ -794,6 +798,7 @@ export default plugin.defineWindow((ctx) => {
     handleDeleteThread: rpc.handleDeleteThread,
     openThreadModelPicker: rpc.openThreadModelPicker,
     handleReplyPermission: rpc.handleReplyPermission,
+    handleDecideCrossProjectApproval: rpc.handleDecideCrossProjectApproval,
     handleCleanupIdle: rpc.handleCleanupIdle,
     handleDeleteResolved: rpc.handleDeleteResolved,
     submitThreadReply: rpc.submitThreadReply,

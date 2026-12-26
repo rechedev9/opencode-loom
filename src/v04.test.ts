@@ -983,8 +983,8 @@ test("5. project_message_project envía mensaje sintético si ambos permiten y b
     const harness = createV04MockHarness("C:\\Repos\\Alpha");
     const dispose = await setupProjectsPlugin(harness.ctx, store);
     try {
-      // Allowed: target referenced by name (case-insensitive).
-      const okRes = await harness.callTool(
+      // First message for a pair stays pending until the user approves it.
+      const pendingRes = await harness.callTool(
         "project_message_project",
         {
           targetProjectNameOrID: "backend api",
@@ -992,7 +992,25 @@ test("5. project_message_project envía mensaje sintético si ambos permiten y b
         },
         { sessionID: "ses_coord_src" },
       );
-      assert.match(readToolContent(okRes), /Sent cross-project message/);
+      assert.match(readToolContent(pendingRes), /await|pendiente|aprobaci/i);
+      assert.equal(harness.synthetics.length, 0);
+      const sourceAfterRequest = await store.getProject("proj_src");
+      const pendingApprovals = sourceAfterRequest?.pendingCrossProjectApprovals ?? [];
+      assert.equal(pendingApprovals.length, 1);
+      const pendingApproval = pendingApprovals[0];
+      assert.ok(pendingApproval);
+      assert.equal(pendingApproval.id.startsWith("xreq_"), true);
+      assert.equal(pendingApproval.kind, "message");
+      assert.equal(pendingApproval.targetProjectID, "proj_dst");
+      assert.match(pendingApproval.message ?? "", /Necesitamos el nuevo endpoint \/v2\/usage/);
+
+      // "Permitir una vez" delivers the pending message without persisting the pair.
+      const decidedOnce = await harness.callRpc("decideCrossProjectMessage", {
+        approvalID: pendingApproval.id,
+        decision: "once",
+      });
+      assert.equal(Reflect.get(Object(decidedOnce), "resolved"), true);
+      assert.equal(Reflect.get(Object(decidedOnce), "delivered"), true);
       assert.equal(harness.synthetics.length, 1);
       assert.equal(harness.synthetics[0].sessionID, "ses_coord_dst");
       assert.match(harness.synthetics[0].text, /Necesitamos el nuevo endpoint \/v2\/usage/);
@@ -1014,6 +1032,9 @@ test("5. project_message_project envía mensaje sintético si ambos permiten y b
         ),
         true,
       );
+      const sourceAfterDecision = await store.getProject("proj_src");
+      assert.equal((sourceAfterDecision?.pendingCrossProjectApprovals ?? []).length, 0);
+      assert.equal((sourceAfterDecision?.crossProjectAllowList ?? []).length, 0);
 
       // Blocked when target has allowCrossProjectMessaging=false.
       const blockedTargetRes = await harness.callTool(

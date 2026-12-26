@@ -1,9 +1,6 @@
 import type { Plugin } from "@opencode/plugin";
-import {
-  CrossProjectLoopGuard,
-  isCoordinatorOnlyTool,
-  resolveSafeArtifactPath,
-} from "./security.ts";
+import type { CrossProjectService } from "./cross-project.ts";
+import { isCoordinatorOnlyTool, resolveSafeArtifactPath } from "./security.ts";
 import {
   extractPrUrlFromText,
   makeId,
@@ -17,6 +14,7 @@ import {
   removeCleanGitWorktree,
 } from "./server-helpers.ts";
 import type { ProjectStore } from "./store.ts";
+import { registerCrossProjectTools } from "./tools-cross.ts";
 import type {
   ArtifactRecord,
   ModelTier,
@@ -51,7 +49,7 @@ export interface CleanupThreadsParams {
 export interface ProjectToolsDeps {
   readonly store: ProjectStore;
   readonly nowMs: () => number;
-  readonly crossProjectLoopGuard: CrossProjectLoopGuard;
+  readonly crossProject: CrossProjectService;
   readonly session: {
     readonly context: Plugin.Context["session"]["context"];
     readonly synthetic: Plugin.Context["session"]["synthetic"];
@@ -656,109 +654,10 @@ export function registerProjectTools(
       },
     });
 
-    editor.add({
-      name: "project_message_project",
-      description:
-        "Send a synthetic coordination message to another project's Coordinator when cross-project messaging is allowed on both projects.",
-      input: {
-        type: "object",
-        properties: {
-          targetProjectNameOrID: {
-            type: "string",
-            description: "Target project ID or exact project name",
-          },
-          message: {
-            type: "string",
-            description: "Message content to deliver to the target project's Coordinator",
-          },
-        },
-        required: ["targetProjectNameOrID", "message"],
-        additionalProperties: false,
-      },
-      execute: async (rawInput, context) => {
-        const denied = await rejectIfWorkerSession("project_message_project", context.sessionID);
-        if (denied) return denied;
-        const targetRef = readString(rawInput, "targetProjectNameOrID")?.trim();
-        const message = readString(rawInput, "message")?.trim();
-        if (!targetRef || !message) {
-          return { content: "targetProjectNameOrID and message are required." };
-        }
-        const sourceProject = await store.findProjectBySession(context.sessionID);
-        if (!sourceProject) {
-          return { content: "Current session does not belong to a project." };
-        }
-        if (sourceProject.allowCrossProjectMessaging === false) {
-          return {
-            content: `Project "${sourceProject.name}" has cross-project messaging disabled.`,
-          };
-        }
-
-        const allProjects = await store.listProjects();
-        const lowerTarget = targetRef.toLowerCase();
-        const targetProject =
-          allProjects.find((item) => item.id === targetRef) ??
-          allProjects.find((item) => item.name.trim().toLowerCase() === lowerTarget);
-        if (!targetProject) {
-          return { content: `Target project "${targetRef}" not found.` };
-        }
-        if (targetProject.id === sourceProject.id) {
-          return { content: "Target project must be a different project." };
-        }
-        if (targetProject.allowCrossProjectMessaging === false) {
-          return {
-            content: `Target project "${targetProject.name}" has cross-project messaging disabled.`,
-          };
-        }
-
-        const loopCheck = deps.crossProjectLoopGuard.checkAndRecord(
-          sourceProject.id,
-          targetProject.id,
-          nowMs(),
-        );
-        if (!loopCheck.allowed) {
-          return {
-            content: `Cross-project message blocked: ${loopCheck.reason}`,
-          };
-        }
-
-        try {
-          await deps.session.synthetic({
-            sessionID: targetProject.coordinatorSessionID,
-            description: `⇄ Mensaje desde ${sourceProject.name}`,
-            text: [
-              `⇄ Cross-project message from "${sourceProject.name}" (${sourceProject.id}):`,
-              "",
-              message,
-            ].join("\n"),
-            metadata: {
-              source: "opencode-projects",
-              kind: "cross_project_message",
-              fromProjectID: sourceProject.id,
-              fromProjectName: sourceProject.name,
-              toProjectID: targetProject.id,
-              fromSessionID: context.sessionID,
-            },
-            delivery: "queue",
-            resume: true,
-          });
-        } catch (error) {
-          const reason = error instanceof Error ? error.message : String(error);
-          return {
-            content: `Failed to deliver cross-project message to "${targetProject.name}": ${reason}`,
-          };
-        }
-
-        await store.mutateProject(targetProject.id, (current) => ({
-          ...current,
-          updatedAt: nowMs(),
-        }));
-        await deps.syncCoordinatorContext(targetProject.id);
-        await deps.syncCoordinatorContext(sourceProject.id);
-        await deps.emitChange(targetProject.id, "cross_project_message");
-        return {
-          content: `Sent cross-project message from "${sourceProject.name}" to "${targetProject.name}" (${targetProject.id}).`,
-        };
-      },
+    registerCrossProjectTools(editor, {
+      store,
+      crossProject: deps.crossProject,
+      rejectIfWorkerSession,
     });
 
     editor.add({

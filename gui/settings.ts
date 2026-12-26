@@ -116,7 +116,7 @@ export function registerProjectSettingsDialog(
 
       return view.Memo(
         "project-settings-dialog",
-        `${app.changed.Version()}:${settingsProjectId ?? ""}:${app.isSavingSettings()}:${app.isAddingMemory()}:${app.getMemoryBusyKey() ?? ""}:${app.getSettingsPinned()}:${app.getSettingsPaused()}:${app.getSettingsCrossProject()}:${autoFixCi}:${autoEscalateTier}:${settingsIcon}:${settingsColor}:${usageKey}:${settingsNameEditor.Version()}:${settingsGoalEditor.Version()}:${settingsInstructionsEditor.Version()}:${settingsCoordinatorModelEditor.Version()}:${settingsThreadModelEditor.Version()}:${settingsTierFastEditor.Version()}:${settingsTierStandardEditor.Version()}:${settingsTierHeavyEditor.Version()}:${maxConcurrentVer}:${verifyCommandVer}:${memoryKeyEditor.Version()}:${memoryContentEditor.Version()}`,
+        `${app.changed.Version()}:${settingsProjectId ?? ""}:${app.isSavingSettings()}:${app.isAddingMemory()}:${app.getMemoryBusyKey() ?? ""}:${app.getSettingsPinned()}:${app.getSettingsPaused()}:${app.getSettingsCrossProject()}:${app.getSettingsExternalAccess()}:${autoFixCi}:${autoEscalateTier}:${settingsIcon}:${settingsColor}:${usageKey}:${settingsNameEditor.Version()}:${settingsGoalEditor.Version()}:${settingsInstructionsEditor.Version()}:${settingsCoordinatorModelEditor.Version()}:${settingsThreadModelEditor.Version()}:${settingsTierFastEditor.Version()}:${settingsTierStandardEditor.Version()}:${settingsTierHeavyEditor.Version()}:${maxConcurrentVer}:${verifyCommandVer}:${memoryKeyEditor.Version()}:${memoryContentEditor.Version()}`,
         () => {
           const snap = settingsProjectId
             ? app.snapshotsByProject.get(settingsProjectId)
@@ -134,6 +134,7 @@ export function registerProjectSettingsDialog(
           const settingsPinned = app.getSettingsPinned();
           const settingsPaused = app.getSettingsPaused();
           const settingsCrossProject = app.getSettingsCrossProject();
+          const settingsExternalAccess = app.getSettingsExternalAccess();
 
           const canAddMemory =
             !addingMemory &&
@@ -207,6 +208,16 @@ export function registerProjectSettingsDialog(
                       maxH: 150,
                     }),
                   ]),
+                  ui.checkbox({
+                    key: "settings-external-access",
+                    text: "Permitir acceso desde otros proyectos",
+                    description:
+                      "Autoriza a coordinadores de otros proyectos a leer este proyecto y gestionar sus hilos. Si está desactivado, cada solicitud te pedirá aprobación.",
+                    checked: settingsExternalAccess,
+                    onChange: view.Handler((ev) => {
+                      app.setSettingsExternalAccess(Boolean(ev.checked));
+                    }),
+                  }),
                 ]),
 
                 ui.divider(),

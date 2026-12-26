@@ -152,6 +152,26 @@ export interface ThreadRecord {
   readonly lastNotifiedAt?: number;
 }
 
+export type CrossProjectApprovalKind = "message" | "read" | "manage";
+
+export type CrossProjectManageAction = "stop" | "rename" | "resolve" | "reopen";
+
+export interface CrossProjectApproval {
+  readonly id: string;
+  readonly kind: CrossProjectApprovalKind;
+  readonly sourceProjectID: string;
+  readonly sourceProjectName: string;
+  readonly targetProjectID: string;
+  readonly targetProjectName: string;
+  readonly message?: string;
+  readonly action?: CrossProjectManageAction;
+  readonly threadID?: string;
+  readonly threadTitle?: string;
+  readonly newTitle?: string;
+  readonly sourceSessionID?: string;
+  readonly createdAt: number;
+}
+
 export interface ProjectRecord {
   readonly id: string;
   readonly name: string;
@@ -177,6 +197,9 @@ export interface ProjectRecord {
   readonly artifacts: readonly ArtifactRecord[];
   readonly createdAt: number;
   readonly updatedAt: number;
+  readonly allowExternalAccess?: boolean;
+  readonly crossProjectAllowList?: readonly string[];
+  readonly pendingCrossProjectApprovals?: readonly CrossProjectApproval[];
 }
 
 export interface ProjectSummary {

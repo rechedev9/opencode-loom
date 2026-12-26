@@ -4,6 +4,7 @@ import { formatCountdown, formatQueuedLabel, formatRelativeTime, formatSnoozedUn
 import { formatModelRef, isModelTier } from "./parsers-common";
 import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
 import { filterModeLabel, matchesThreadFilter, renderCompactPrBadge, renderPrListIndicator, sortModeLabel, sortThreads } from "./thread-list-toolbar";
+import { parsePendingCrossProjectApprovals, renderCrossApprovalCard } from "./cross-approval-card";
 import { renderFormCard, renderPermissionCard } from "./thread-cards";
 import type {
   ListDensity,
@@ -478,6 +479,10 @@ export function renderThreadsList(
   });
 
   const nodes: UiNode[] = [];
+  const pendingApprovals =
+    !query && (activeFilter === "all" || activeFilter === "waiting")
+      ? parsePendingCrossProjectApprovals(snap.project)
+      : [];
 
   const filterMenuAnchorKey = `threads-filter-menu-${snap.project.id}`;
   nodes.push(
@@ -596,7 +601,8 @@ export function renderThreadsList(
       filteredThreads.filter((t) => t.status === group.status),
       activeSort,
     );
-    if (items.length === 0) continue;
+    const approvals = group.status === "waiting_on_you" ? pendingApprovals : [];
+    if (items.length === 0 && approvals.length === 0) continue;
     activeThreadCount += items.length;
 
     const isOpen = app.openGroups[group.status] ?? group.defaultOpen;
@@ -636,7 +642,7 @@ export function renderThreadsList(
               }),
             },
             [
-              ui.text(`${group.label} · ${items.length}`, LABEL_MUTED),
+              ui.text(`${group.label} · ${items.length + approvals.length}`, LABEL_MUTED),
               ui.icon(isOpen ? "chevron-down" : "chevron-right", {
                 size: 11,
                 color: "icon-weaker",
@@ -648,6 +654,9 @@ export function renderThreadsList(
 
         ...(isOpen
           ? [
+              ...approvals.map((approval) =>
+                renderCrossApprovalCard(view, app, approval, sessionId),
+              ),
               ...visibleItems.map((thread) =>
                 renderThreadRow(view, app, snap, thread, sessionId, isCompact, callbacks),
               ),
@@ -677,7 +686,7 @@ export function renderThreadsList(
     activeSort,
   );
 
-  if (filteredThreads.length === 0) {
+  if (filteredThreads.length === 0 && pendingApprovals.length === 0) {
     if (hasAnyFilter) {
       const hiddenCount = snap.threads.length;
       const emptyTitle = query
@@ -720,7 +729,7 @@ export function renderThreadsList(
         }),
       );
     }
-  } else if (activeThreadCount === 0 && resolvedItems.length > 0 && !hasAnyFilter) {
+  } else if (activeThreadCount === 0 && pendingApprovals.length === 0 && resolvedItems.length > 0 && !hasAnyFilter) {
     nodes.push(
       renderEmptyState({
         icon: "check",

@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin";
 import type { RpcCallContext } from "@opencode/plugin/promise/rpc";
+import type { CrossProjectService } from "./cross-project.ts";
 import { parseModelRef, readString } from "./server-helpers.ts";
 import type { ProjectStore } from "./store.ts";
 import type { CleanupThreadsParams, SpawnThreadParams } from "./tools.ts";
@@ -86,6 +87,7 @@ export interface ProjectsRpcDeps {
   readonly markTurnStarted: (threadID: string, timestamp?: number) => void;
   readonly setStepStartedAt: (threadID: string, timestamp: number) => void;
   readonly getStepStartedAt: (threadID: string) => number | undefined;
+  readonly crossProject: CrossProjectService;
 }
 
 export type ProjectsRpcMethod = keyof typeof ProjectsRpc.methods;

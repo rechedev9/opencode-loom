@@ -78,6 +78,7 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
       const threadModelInput = readString(rawInput, "threadModel");
       const rawModelTiers = prop(rawInput, "modelTiers");
       const allowCrossProjectMessaging = readBool(rawInput, "allowCrossProjectMessaging");
+      const allowExternalAccess = readBool(rawInput, "allowExternalAccess");
       const maxConcurrentRaw = readNumber(rawInput, "maxConcurrentThreads");
       const verifyCommandInput = readString(rawInput, "verifyCommand");
       const verifyTimeoutRaw = readNumber(rawInput, "verifyTimeoutMs");
@@ -95,36 +96,43 @@ export function createProjectRpcHandlers(deps: ProjectsRpcDeps) {
         return toModelSelection(inputVal) ?? current;
       };
 
-      const updated = await store.mutateProject(projectID, (project) => ({
-        ...project,
-        name: name !== undefined ? name.trim() || project.name : project.name,
-        goal: goal !== undefined ? goal.trim() : project.goal,
-        instructions: instructions !== undefined ? instructions.trim() : project.instructions,
-        pinned: pinned ?? project.pinned,
-        paused: paused ?? project.paused,
-        icon: iconInput === undefined ? project.icon : iconInput.trim() || undefined,
-        color: colorInput === undefined ? project.color : colorInput.trim() || undefined,
-        maxConcurrentThreads: parsePositiveIntOption(maxConcurrentRaw, project.maxConcurrentThreads),
-        coordinatorModel: resolveModelOpt(coordinatorModelInput, project.coordinatorModel),
-        threadModel: resolveModelOpt(threadModelInput, project.threadModel),
-        modelTiers:
-          rawModelTiers === undefined
-            ? project.modelTiers
-            : mergeProjectModelTiers(project.modelTiers, rawModelTiers),
-        allowCrossProjectMessaging:
+      const updated = await store.mutateProject(projectID, (project) => {
+        const nextAllowCrossProjectMessaging =
           allowCrossProjectMessaging !== undefined
             ? allowCrossProjectMessaging
-            : project.allowCrossProjectMessaging,
-        verifyCommand:
-          verifyCommandInput === undefined
-            ? project.verifyCommand
-            : verifyCommandInput.trim() || undefined,
-        verifyTimeoutMs: parsePositiveIntOption(verifyTimeoutRaw, project.verifyTimeoutMs),
-        autoFixCi: autoFixCi !== undefined ? autoFixCi : project.autoFixCi,
-        autoEscalateTier:
-          autoEscalateTier !== undefined ? autoEscalateTier : project.autoEscalateTier,
-        updatedAt: nowMs(),
-      }));
+            : project.allowCrossProjectMessaging;
+        return {
+          ...project,
+          name: name !== undefined ? name.trim() || project.name : project.name,
+          goal: goal !== undefined ? goal.trim() : project.goal,
+          instructions: instructions !== undefined ? instructions.trim() : project.instructions,
+          pinned: pinned ?? project.pinned,
+          paused: paused ?? project.paused,
+          icon: iconInput === undefined ? project.icon : iconInput.trim() || undefined,
+          color: colorInput === undefined ? project.color : colorInput.trim() || undefined,
+          maxConcurrentThreads: parsePositiveIntOption(maxConcurrentRaw, project.maxConcurrentThreads),
+          coordinatorModel: resolveModelOpt(coordinatorModelInput, project.coordinatorModel),
+          threadModel: resolveModelOpt(threadModelInput, project.threadModel),
+          modelTiers:
+            rawModelTiers === undefined
+              ? project.modelTiers
+              : mergeProjectModelTiers(project.modelTiers, rawModelTiers),
+          allowCrossProjectMessaging: nextAllowCrossProjectMessaging,
+          allowExternalAccess:
+            allowExternalAccess !== undefined ? allowExternalAccess : project.allowExternalAccess,
+          crossProjectAllowList:
+            nextAllowCrossProjectMessaging === false ? undefined : project.crossProjectAllowList,
+          verifyCommand:
+            verifyCommandInput === undefined
+              ? project.verifyCommand
+              : verifyCommandInput.trim() || undefined,
+          verifyTimeoutMs: parsePositiveIntOption(verifyTimeoutRaw, project.verifyTimeoutMs),
+          autoFixCi: autoFixCi !== undefined ? autoFixCi : project.autoFixCi,
+          autoEscalateTier:
+            autoEscalateTier !== undefined ? autoEscalateTier : project.autoEscalateTier,
+          updatedAt: nowMs(),
+        };
+      });
       if (!updated) {
         return context.error("not_found", "Project not found", { projectID });
       }

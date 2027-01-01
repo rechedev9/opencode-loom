@@ -2,13 +2,22 @@ import ui from "@opencode/ui";
 import { LABEL_FIELD, TEXT_FAINT } from "./constants";
 import { formatInstructionsCounter, isInstructionsOverLimit, instructionsLimitError } from "./input-limits";
 import { getProp, getString, isProjectSnapshot, isProjectSummaryList, unwrapRpc } from "./parsers-common";
+import { t, localeId, addLocalized } from "./i18n";
 import type { GuiMaps, GuiMutableState } from "./rpc-bridge";
 import { renderProjectAppearancePicker } from "./sidebar";
-import { filterAvailableModelTiers, PROJECT_TEMPLATES } from "./templates";
+import {
+  filterAvailableModelTiers,
+  PROJECT_TEMPLATES,
+  templateDescription,
+  templateGoal,
+  templateInstructions,
+  templateLabel,
+} from "./templates";
 import type { ProjectSnapshot } from "./types";
 
 export interface ProjectDialogsDeps {
   services: {
+    I18n: I18nService;
     Server: ServerService;
     Sessions: SessionsService;
     Tabs: TabsService;
@@ -37,7 +46,7 @@ export function registerProjectDialogsAndMenus(
   ctx: WindowContext,
   deps: ProjectDialogsDeps,
 ): void {
-  const { Server, Sessions, Tabs, Layout, Dialog, Toast, Models } = deps.services;
+  const { I18n, Server, Sessions, Tabs, Layout, Dialog, Toast, Models } = deps.services;
   const { nameEditor, goalEditor, directoryEditor, instructionsEditor } = deps.editors;
   const { changed, state, maps, callbacks } = deps;
 
@@ -45,14 +54,14 @@ export function registerProjectDialogsAndMenus(
     if (!sessionId) return;
     task.spawn(async () => {
       const sessionInfo = Sessions.Get(sessionId);
-      const defaultName = sessionInfo?.title?.trim() || "Nuevo proyecto";
+      const defaultName = sessionInfo?.title?.trim() || t(I18n, "dialogs.newProject");
       const entered = await Dialog.PromptAsync({
-        title: "Convertir en proyecto (Loom)",
-        body: "Elige un nombre para el proyecto. Esta sesión pasará a ser el Coordinador.",
+        title: t(I18n, "dialogs.adoptTitle"),
+        body: t(I18n, "dialogs.adoptBody"),
         initial: defaultName,
-        placeholder: "Nombre del proyecto",
-        confirmLabel: "Crear proyecto",
-        cancelLabel: "Cancelar",
+        placeholder: t(I18n, "dialogs.projectNamePlaceholder"),
+        confirmLabel: t(I18n, "dialogs.createProject"),
+        cancelLabel: t(I18n, "common.cancel"),
       });
       if (entered === null || entered === undefined) return;
       const name = entered.trim() || defaultName;
@@ -64,7 +73,7 @@ export function registerProjectDialogsAndMenus(
       });
       if (!res.ok) {
         Toast.Show({
-          title: res.error ?? "No se pudo convertir la sesión en proyecto",
+          title: res.error ?? t(I18n, "dialogs.adoptFailed"),
           variant: "error",
         });
         return;
@@ -74,10 +83,10 @@ export function registerProjectDialogsAndMenus(
         callbacks.storeSnapshot(rawSnap);
         Tabs.Open({ sessionId: rawSnap.project.coordinatorSessionID, focus: true });
         Layout.OpenPanel("overview");
-        Toast.Show({ title: `Proyecto "${rawSnap.project.name}" creado`, variant: "success" });
+        Toast.Show({ title: t(I18n, "dialogs.projectCreated", { name: rawSnap.project.name }), variant: "success" });
         callbacks.refreshAll(rawSnap.project.coordinatorSessionID);
       } else {
-        Toast.Show({ title: "Proyecto creado", variant: "success" });
+        Toast.Show({ title: t(I18n, "dialogs.projectCreatedPlain"), variant: "success" });
         callbacks.refreshAll(sessionId);
       }
     });
@@ -97,7 +106,7 @@ export function registerProjectDialogsAndMenus(
       }
       if (state.projects.length === 0) {
         Toast.Show({
-          title: "No hay proyectos disponibles en Loom. Crea uno primero.",
+          title: t(I18n, "dialogs.noProjects"),
           variant: "error",
         });
         return;
@@ -106,13 +115,13 @@ export function registerProjectDialogsAndMenus(
       const sessionInfo = Sessions.Get(sessionId);
       const sessionLabel = sessionInfo?.title?.trim() || sessionId;
       const pickedProjectId = await Dialog.SelectAsync({
-        title: "Mover a proyecto (Loom)",
-        body: `Selecciona el proyecto de destino para "${sessionLabel}":`,
-        placeholder: "Filtrar proyectos...",
+        title: t(I18n, "dialogs.moveTitle"),
+        body: t(I18n, "dialogs.moveBody", { label: sessionLabel }),
+        placeholder: t(I18n, "dialogs.filterProjects"),
         options: state.projects.map((project) => ({
           value: project.id,
           label: project.name,
-          description: project.directory || `${project.totalThreads} hilos`,
+          description: project.directory || t(I18n, "dialogs.threadsCount", { count: project.totalThreads }),
         })),
       });
       if (!pickedProjectId) return;
@@ -123,7 +132,7 @@ export function registerProjectDialogsAndMenus(
       });
       if (!res.ok) {
         Toast.Show({
-          title: res.error ?? "No se pudo mover la sesión al proyecto",
+          title: res.error ?? t(I18n, "dialogs.moveFailed"),
           variant: "error",
         });
         return;
@@ -138,8 +147,8 @@ export function registerProjectDialogsAndMenus(
       const targetProject = state.projects.find((p) => p.id === pickedProjectId);
       Toast.Show({
         title: targetProject
-          ? `Sesión movida a "${targetProject.name}"`
-          : "Sesión movida al proyecto",
+          ? t(I18n, "dialogs.sessionMoved", { name: targetProject.name })
+          : t(I18n, "dialogs.sessionMovedPlain"),
         variant: "success",
       });
 
@@ -181,66 +190,68 @@ export function registerProjectDialogsAndMenus(
     !state.projects.some((project) => project.coordinatorSessionID === sessionId);
 
   // Session row context menu items
-  ctx.AddMenuItem({
+  addLocalized(I18n.Changed, () => ctx.AddMenuItem({
     menu: "session.row",
     id: "adopt-as-project",
-    title: "Convertir en proyecto (Loom)",
+    title: t(I18n, "dialogs.adoptTitle"),
     icon: "folder-add-left",
     order: 20,
     when: isOutsideProjects,
     run: (sessionId) => adoptSessionFromRow(sessionId),
-  });
+  }));
 
-  ctx.AddMenuItem({
+  addLocalized(I18n.Changed, () => ctx.AddMenuItem({
     menu: "session.row",
     id: "move-to-project",
-    title: "Mover a proyecto (Loom)...",
+    title: t(I18n, "dialogs.moveTitle") + "...",
     icon: "branch",
     order: 21,
     when: isOutsideProjects,
     run: (sessionId) => moveSessionFromRow(sessionId),
-  });
+  }));
 
   // Dialog: New project
-  ctx.AddDialog({
+  addLocalized(I18n.Changed, () => ctx.AddDialog({
     id: "new-project",
-    title: "Nuevo proyecto",
+    title: t(I18n, "dialogs.newProject"),
     size: "medium",
     render: (view) =>
       view.Memo(
         "new-project-dialog",
-        `${changed.Version()}:${state.selectedTemplateId}:${state.newProjectIcon}:${state.newProjectColor}:${state.creatingProject}:${nameEditor.Version()}:${goalEditor.Version()}:${directoryEditor.Version()}:${instructionsEditor.Version()}`,
+        `${changed.Version()}:${state.selectedTemplateId}:${state.newProjectIcon}:${state.newProjectColor}:${state.creatingProject}:${nameEditor.Version()}:${goalEditor.Version()}:${directoryEditor.Version()}:${instructionsEditor.Version()}:${localeId(I18n)}`,
         () => {
           const activeTemplate = PROJECT_TEMPLATES.find((t) => t.id === state.selectedTemplateId);
           const instructionsText = instructionsEditor.Text();
           const instructionsOverLimit = isInstructionsOverLimit(instructionsText);
           return ui.col({ w: "full" }, [
             ui.dialogHeader({
-              title: "Nuevo proyecto",
-              description: "Crea un coordinador con hilos paralelos y memoria compartida.",
+              title: t(I18n, "dialogs.newProject"),
+              description: t(I18n, "dialogs.newProjectDesc"),
             }),
             ui.divider(),
             ui.col({ w: "full", pad: 16, gap: 12 }, [
               ui.col({ w: "full", gap: 6 }, [
-                ui.text("Plantilla", LABEL_FIELD),
+                ui.text(t(I18n, "dialogs.template"), LABEL_FIELD),
                 ui.row({ w: "full", gap: 6, wrap: true }, [
                   ...PROJECT_TEMPLATES.map((tpl) => {
                     const isSelected = state.selectedTemplateId === tpl.id;
                     return ui.button({
                       key: `new-project-tpl-${tpl.id}`,
-                      text: tpl.label,
+                      text: templateLabel(tpl, I18n),
                       size: "small",
                       variant: isSelected ? "primary" : "outline",
-                      help: tpl.description,
+                      help: templateDescription(tpl, I18n),
                       onPress: view.Handler(() => {
                         state.selectedTemplateId = tpl.id;
-                        instructionsEditor.SetText(tpl.instructions);
+                        instructionsEditor.SetText(templateInstructions(tpl, I18n));
                         const currentGoal = goalEditor.Text().trim();
                         const goalCameFromTemplate = PROJECT_TEMPLATES.some(
-                          (other) => other.goal && other.goal === currentGoal,
+                          (other) =>
+                            (other.goal && other.goal === currentGoal) ||
+                            templateGoal(other, I18n) === currentGoal,
                         );
                         if (!currentGoal || goalCameFromTemplate) {
-                          goalEditor.SetText(tpl.goal ?? "");
+                          goalEditor.SetText(templateGoal(tpl, I18n));
                         }
                         changed.Fire();
                       }),
@@ -251,22 +262,24 @@ export function registerProjectDialogsAndMenus(
                   ? [
                       ui.text(
                         activeTemplate.modelTiers
-                          ? `${activeTemplate.description} (incluye tiers sugeridos)`
-                          : activeTemplate.description,
+                          ? t(I18n, "dialogs.includesSuggestedTiers", {
+                              description: templateDescription(activeTemplate, I18n),
+                            })
+                          : templateDescription(activeTemplate, I18n),
                         TEXT_FAINT,
                       ),
                     ]
                   : []),
               ]),
               ui.col({ w: "full", gap: 4 }, [
-                ui.text("Nombre del proyecto", LABEL_FIELD),
-                ui.field({ key: "project-name", editor: nameEditor, placeholder: "Ej. ClipHub" }),
+                ui.text(t(I18n, "dialogs.projectName"), LABEL_FIELD),
+                ui.field({ key: "project-name", editor: nameEditor, placeholder: t(I18n, "dialogs.projectNameExample") }),
               ]),
               renderProjectAppearancePicker(view, {
                 keyPrefix: "new-project",
                 selectedIcon: state.newProjectIcon,
                 selectedColor: state.newProjectColor,
-                projectName: nameEditor.Text().trim() || "proyecto",
+                projectName: nameEditor.Text().trim() || t(I18n, "dialogs.projectFallbackName"),
                 onSelectIcon: (icon) => {
                   state.newProjectIcon = icon;
                   changed.Fire();
@@ -275,38 +288,40 @@ export function registerProjectDialogsAndMenus(
                   state.newProjectColor = state.newProjectColor === color ? "" : color;
                   changed.Fire();
                 },
-              }),
+              },
+                I18n,
+              ),
               ui.col({ w: "full", gap: 4 }, [
-                ui.text("Objetivo principal (opcional)", LABEL_FIELD),
+                ui.text(t(I18n, "dialogs.goalOptional"), LABEL_FIELD),
                 ui.field({
                   key: "project-goal",
                   editor: goalEditor,
-                  placeholder: "Ej. Coordinar issues, PRs y mejoras",
+                  placeholder: t(I18n, "dialogs.goalExample"),
                 }),
               ]),
               ui.col({ w: "full", gap: 4 }, [
-                ui.text("Carpeta del repositorio (opcional)", LABEL_FIELD),
+                ui.text(t(I18n, "dialogs.repoFolderOptional"), LABEL_FIELD),
                 ui.field({
                   key: "project-dir",
                   editor: directoryEditor,
-                  placeholder: "ruta/a/mi-repo",
+                  placeholder: t(I18n, "dialogs.repoFolderPlaceholder"),
                   mono: true,
                 }),
               ]),
               ui.col({ w: "full", gap: 4 }, [
-                ui.text("Instrucciones permanentes", LABEL_FIELD),
+                ui.text(t(I18n, "dialogs.permanentInstructions"), LABEL_FIELD),
                 ui.field({
                   key: "project-instructions",
                   editor: instructionsEditor,
-                  placeholder: "Reglas de ramas, tests obligatorios, convenciones...",
+                  placeholder: t(I18n, "dialogs.permanentInstructionsPlaceholder"),
                   multiline: true,
                   minH: 72,
                   maxH: 140,
                 }),
                 ui.text(
                   instructionsOverLimit
-                    ? `${formatInstructionsCounter(instructionsText)} · supera el máximo`
-                    : formatInstructionsCounter(instructionsText),
+                    ? `${formatInstructionsCounter(instructionsText, I18n)}${t(I18n, "dialogs.overMax")}`
+                    : formatInstructionsCounter(instructionsText, I18n),
                   {
                     size: 11,
                     color: instructionsOverLimit ? "status-danger" : "text-weaker",
@@ -318,22 +333,22 @@ export function registerProjectDialogsAndMenus(
             ui.divider(),
             ui.row({ w: "full", px: 16, py: 12, justify: "end", gap: 8 }, [
               ui.button({
-                text: "Cancelar",
+                text: t(I18n, "common.cancel"),
                 variant: "ghost",
                 onPress: view.Handler(() => Dialog.Close()),
               }),
               ui.button({
-                text: state.creatingProject ? "Creando..." : "Crear proyecto",
+                text: state.creatingProject ? t(I18n, "dialogs.creating") : t(I18n, "dialogs.createProjectBtn"),
                 variant: "primary",
                 disabled: state.creatingProject || !nameEditor.Text().trim() || instructionsOverLimit,
                 loading: state.creatingProject,
                 onPress: view.Handler(() => {
                   const name = nameEditor.Text().trim();
                   if (!name) {
-                    Toast.Show({ title: "Escribe un nombre para el proyecto" });
+                    Toast.Show({ title: t(I18n, "dialogs.writeName") });
                     return;
                   }
-                  const instructionsError = instructionsLimitError(instructionsEditor.Text());
+                  const instructionsError = instructionsLimitError(instructionsEditor.Text(), I18n);
                   if (instructionsError) {
                     Toast.Show({ title: instructionsError, variant: "error" });
                     return;
@@ -395,7 +410,7 @@ export function registerProjectDialogsAndMenus(
                               .map((item) => `${item.tier} (${item.model})`)
                               .join(", ");
                             Toast.Show({
-                              title: `Tiers sin modelo en el catálogo, no fijados: ${skippedLabel}`,
+                              title: t(I18n, "dialogs.tiersSkipped", { list: skippedLabel }),
                             });
                           }
                         }
@@ -409,7 +424,7 @@ export function registerProjectDialogsAndMenus(
                         callbacks.refreshAll(finalSnap.project.coordinatorSessionID);
                       } else {
                         Toast.Show({
-                          title: res.error ?? "No se pudo crear el proyecto",
+                          title: res.error ?? t(I18n, "dialogs.createFailed"),
                           variant: "error",
                         });
                       }
@@ -424,5 +439,5 @@ export function registerProjectDialogsAndMenus(
           ]);
         },
       ),
-  });
+  }));
 }

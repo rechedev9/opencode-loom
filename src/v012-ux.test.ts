@@ -481,8 +481,8 @@ test("v0.12 GUI static gate: timeline error renders with Reintentar and suppress
   const detail = readGuiFile("thread-detail.ts");
   const body = extractFunctionBody(detail, "renderThreadDetail");
   assert.match(body, /timeline\.error/);
-  assert.match(body, /No se pudo cargar la conversación/);
-  assert.match(body, /Reintentar/);
+  assert.match(body, /detail\.conversationLoadFailed/);
+  assert.match(body, /detail\.retry/);
   assert.match(body, /onRetryTimeline/);
   assert.match(detail, /timeline\.sessionMissing && !timeline\.error/);
   assert.match(body, /onStopThread/);
@@ -558,7 +558,8 @@ test("v0.12 GUI static gate: settings save model is coherent", () => {
   assert.match(settings, /applyPatch\(\{ paused:/);
   assert.match(settings, /applyPatch\(\{ notifications:/);
   assert.match(settings, /applyPatch\(\{ color: settingsColor === color \? "" : color \}\)/);
-  assert.match(settings, /Cambios sin guardar/);
+  assert.match(settings, /settings\.unsavedChanges/);
+  assert.match(settings, /settings\.discardChangesTitle/);
   assert.match(settings, /ConfirmAsync/);
   assert.match(settings, /formatInstructionsCounter/);
   assert.match(settings, /isInstructionsOverLimit/);

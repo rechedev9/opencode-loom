@@ -2,6 +2,8 @@ import ui from "@opencode/ui";
 import { LABEL_MUTED, TEXT_FAINT, TEXT_HINT } from "./constants";
 import { formatPrBadgeText, formatRelativeTime, statusIcon } from "./format";
 import { missionControlBodyMode } from "./mission-control-state";
+import { t, type Translator } from "./i18n";
+import { displaySubtitle } from "./stored-text";
 import type {
   AttentionThreadItem,
   MissionControlCallbacks,
@@ -68,17 +70,17 @@ function renderAttentionCard(
   view: View,
   item: AttentionThreadItem,
   callbacks: MissionControlCallbacks,
+  translator?: Translator,
 ): UiNode {
   const { thread } = item;
   const reasonText = (
-    thread.waitingReason ||
-    thread.subtitle ||
+    displaySubtitle(thread.waitingReason || thread.subtitle, translator) ||
     thread.lastReportedSummary ||
     thread.goal ||
     ""
   ).trim();
   const hasPr = Boolean(thread.prNumber !== undefined || thread.prUrl || thread.prInfo);
-  const prText = hasPr ? formatPrBadgeText(thread.prNumber, thread.prInfo) : "";
+  const prText = hasPr ? formatPrBadgeText(thread.prNumber, thread.prInfo, translator) : "";
   const prVariant =
     thread.prInfo?.checkStatus === "failing"
       ? "danger"
@@ -104,7 +106,7 @@ function renderAttentionCard(
       border: "border-weak",
       borderWidth: 1,
       cursor: "pointer",
-      help: `Abrir ${thread.title} en ${item.projectName}`,
+      help: translator ? t(translator, "mc.openThread", { title: thread.title, project: item.projectName }) : `Abrir ${thread.title} en ${item.projectName}`,
       onPress: view.Handler(() => callbacks.onOpenAttentionThread(item.projectID, thread)),
     },
     [
@@ -155,8 +157,8 @@ function renderAttentionCard(
                       ui.badge({
                         text:
                           collisionsCount === 1
-                            ? "1 colisión"
-                            : `${collisionsCount} colisiones`,
+                            ? (translator ? t(translator, "mc.collisionOne") : "1 colisión")
+                            : translator ? t(translator, "mc.collisionMany", { count: collisionsCount }) : `${collisionsCount} colisiones`,
                         icon: "warning",
                         variant: "warning",
                       }),
@@ -180,7 +182,7 @@ function renderAttentionCard(
               ]),
               ...(thread.updatedAt > 0
                 ? [
-                    ui.text(formatRelativeTime(thread.updatedAt), {
+                    ui.text(formatRelativeTime(thread.updatedAt, translator), {
                       size: 10,
                       color: "text-weaker",
                       tabular: true,
@@ -202,6 +204,7 @@ function renderAttentionGroup(
   title: string,
   items: AttentionThreadItem[],
   callbacks: MissionControlCallbacks,
+  translator?: Translator,
 ): UiNode {
   return ui.col({ key, w: "full", gap: 5 }, [
     ui.row({ w: "full", align: "center", gap: 6 }, [
@@ -216,7 +219,7 @@ function renderAttentionGroup(
         tabular: true,
       }),
     ]),
-    ...items.map((item) => renderAttentionCard(view, item, callbacks)),
+    ...items.map((item) => renderAttentionCard(view, item, callbacks, translator)),
   ]);
 }
 
@@ -225,6 +228,7 @@ function renderProjectRow(
   project: ProjectSummary,
   isActive: boolean,
   callbacks: MissionControlCallbacks,
+  translator?: Translator,
 ): UiNode {
   const subtitle = project.directory || project.goal || "";
   return ui.frame(
@@ -267,7 +271,7 @@ function renderProjectRow(
               minW: 0,
             }),
             ...(project.paused
-              ? [ui.badge({ text: "Pausa", variant: "subtle" })]
+              ? [ui.badge({ text: translator ? t(translator, "mc.paused") : "Pausa", variant: "subtle" })]
               : []),
           ]),
           ...(subtitle
@@ -314,9 +318,7 @@ function renderProjectRow(
             ]
           : []),
         ui.text(
-          project.totalThreads === 1
-            ? "1 hilo"
-            : `${project.totalThreads} hilos`,
+          translator ? t(translator, "mc.threads", { count: project.totalThreads }) : project.totalThreads === 1 ? "1 hilo" : `${project.totalThreads} hilos`,
           {
             size: 11,
             color: "text-faint",
@@ -333,6 +335,7 @@ export function renderMissionControlView(
   view: View,
   state: MissionControlState,
   callbacks: MissionControlCallbacks,
+  translator?: Translator,
 ): UiNode {
   const overview = state.overview ?? emptyWorkspaceOverview();
   const waitingItems = overview.attentionThreads.filter(
@@ -378,7 +381,7 @@ export function renderMissionControlView(
             }),
           ]),
           ui.button({
-            text: "Reintentar",
+            text: translator ? t(translator, "mc.retry") : "Reintentar",
             size: "small",
             variant: "outline",
             onPress: view.Handler(() => callbacks.onRefresh()),
@@ -398,8 +401,8 @@ export function renderMissionControlView(
                   icon: "chevron-left",
                   size: "small",
                   variant: "ghost",
-                  label: "Volver",
-                  help: "Volver al proyecto",
+                  label: translator ? t(translator, "mc.back") : "Volver",
+                  help: translator ? t(translator, "mc.backHelp") : "Volver al proyecto",
                   onPress: view.Handler(() => {
                     if (callbacks.onBack) callbacks.onBack();
                   }),
@@ -423,17 +426,17 @@ export function renderMissionControlView(
             icon: "refresh",
             size: "small",
             variant: "ghost",
-            label: "Refrescar",
-            help: "Refrescar estado global",
+            label: translator ? t(translator, "panels.refresh") : "Refrescar",
+            help: translator ? t(translator, "mc.refreshHelp") : "Refrescar estado global",
             disabled: state.loading,
             onPress: view.Handler(() => callbacks.onRefresh()),
           }),
           ui.button({
-            text: "Nuevo proyecto",
+            text: translator ? t(translator, "panels.newProject") : "Nuevo proyecto",
             icon: "plus",
             size: "small",
             variant: overview.projects.length === 0 ? "primary" : "outline",
-            help: "Crear un nuevo proyecto",
+            help: translator ? t(translator, "mc.newProjectHelp") : "Crear un nuevo proyecto",
             onPress: view.Handler(() => callbacks.onNewProject()),
           }),
         ]),
@@ -465,17 +468,17 @@ export function renderMissionControlView(
                 ? [
                     ui.row({ w: "full", align: "center", gap: 8, py: 12 }, [
                       ui.loader({ size: 14 }),
-                      ui.text("Cargando Mission Control...", TEXT_HINT),
+                      ui.text(translator ? t(translator, "mc.loading") : "Cargando Mission Control...", TEXT_HINT),
                     ]),
                   ]
                 : [
               // Global metrics chips
               ui.col({ w: "full", gap: 6 }, [
-                ui.text("Resumen global", LABEL_MUTED),
+                ui.text(translator ? t(translator, "mc.globalSummary") : "Resumen global", LABEL_MUTED),
                 ui.row({ w: "full", wrap: true, gap: 6 }, [
                   renderMetricChip(
                     "mc-metric-working",
-                    "Trabajando",
+                    translator ? t(translator, "status.working") : "Trabajando",
                     overview.totalWorking,
                     overview.totalWorking > 0
                       ? ui.loader({ size: 11 })
@@ -485,7 +488,7 @@ export function renderMissionControlView(
                   ),
                   renderMetricChip(
                     "mc-metric-waiting",
-                    "Esperando",
+                    translator ? t(translator, "filter.waiting") : "Esperando",
                     overview.totalWaiting,
                     ui.icon("circle-exclamation", {
                       size: 12,
@@ -498,7 +501,7 @@ export function renderMissionControlView(
                   ),
                   renderMetricChip(
                     "mc-metric-review",
-                    "Listos para revisar",
+                    translator ? t(translator, "group.ready_for_review") : "Listos para revisar",
                     overview.totalReview,
                     ui.icon("circle-check", {
                       size: 12,
@@ -511,7 +514,7 @@ export function renderMissionControlView(
                   ),
                   renderMetricChip(
                     "mc-metric-queued",
-                    "En cola",
+                    translator ? t(translator, "status.queued") : "En cola",
                     overview.totalQueued,
                     ui.icon("bullet-list", { size: 12, color: "icon-weak" }),
                     "surface-1",
@@ -519,7 +522,7 @@ export function renderMissionControlView(
                   ),
                   renderMetricChip(
                     "mc-metric-snoozed",
-                    "Pospuestos",
+                    translator ? t(translator, "group.snoozed") : "Pospuestos",
                     overview.totalSnoozed,
                     ui.icon("clock", { size: 12, color: "icon-weak" }),
                     "surface-1",
@@ -532,7 +535,7 @@ export function renderMissionControlView(
               ui.col({ w: "full", gap: 8 }, [
                 ui.row({ w: "full", align: "center", justify: "between", gap: 6 }, [
                   ui.row({ align: "center", gap: 6 }, [
-                    ui.text("Atención requerida", LABEL_MUTED),
+                    ui.text(translator ? t(translator, "mc.attention") : "Atención requerida", LABEL_MUTED),
                     ...(totalAttention > 0
                       ? [
                           ui.badge({
@@ -562,7 +565,7 @@ export function renderMissionControlView(
                         [
                           ui.icon("circle-check", { size: 13, tone: "success", shrink: false }),
                           ui.text(
-                            "Todo al día. No hay hilos esperando tu respuesta ni revisiones pendientes.",
+                            translator ? t(translator, "mc.allCaughtUp") : "Todo al día. No hay hilos esperando tu respuesta ni revisiones pendientes.",
                             TEXT_FAINT,
                           ),
                         ],
@@ -574,9 +577,10 @@ export function renderMissionControlView(
                             renderAttentionGroup(
                               view,
                               "mc-attn-waiting",
-                              "Esperando tu respuesta",
+                              translator ? t(translator, "status.waiting_on_you") : "Esperando tu respuesta",
                               waitingItems,
                               callbacks,
+                              translator,
                             ),
                           ]
                         : []),
@@ -585,9 +589,10 @@ export function renderMissionControlView(
                             renderAttentionGroup(
                               view,
                               "mc-attn-review",
-                              "Listos para revisar",
+                              translator ? t(translator, "group.ready_for_review") : "Listos para revisar",
                               reviewItems,
                               callbacks,
+                              translator,
                             ),
                           ]
                         : []),
@@ -596,9 +601,10 @@ export function renderMissionControlView(
                             renderAttentionGroup(
                               view,
                               "mc-attn-other",
-                              "Otros avisos",
+                              translator ? t(translator, "mc.otherNotices") : "Otros avisos",
                               otherAttentionItems,
                               callbacks,
+                              translator,
                             ),
                           ]
                         : []),
@@ -608,7 +614,7 @@ export function renderMissionControlView(
               // Compact projects list
               ui.col({ w: "full", gap: 6 }, [
                 ui.row({ w: "full", align: "center", gap: 6 }, [
-                  ui.text("Proyectos", LABEL_MUTED),
+                  ui.text(translator ? t(translator, "panels.projects") : "Proyectos", LABEL_MUTED),
                   ui.text(String(overview.totalProjects), {
                     size: 11,
                     color: "text-faint",
@@ -632,9 +638,9 @@ export function renderMissionControlView(
                           borderWidth: 1,
                         },
                         [
-                          ui.text("No hay proyectos creados todavía.", TEXT_HINT),
+                          ui.text(translator ? t(translator, "mc.noProjects") : "No hay proyectos creados todavía.", TEXT_HINT),
                           ui.button({
-                            text: "Nuevo proyecto",
+                            text: translator ? t(translator, "panels.newProject") : "Nuevo proyecto",
                             icon: "plus",
                             size: "small",
                             variant: "primary",
@@ -649,6 +655,7 @@ export function renderMissionControlView(
                         project,
                         project.id === state.activeProjectID,
                         callbacks,
+                        translator,
                       ),
                     )),
               ]),

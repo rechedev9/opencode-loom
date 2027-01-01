@@ -1,4 +1,5 @@
 import type { RpcBridgeActionContext } from "./rpc-bridge";
+import { t } from "./i18n";
 import { emptyAutomationsState } from "./format";
 import { instructionsLimitError } from "./input-limits";
 import { normalizeNotificationSetting } from "./notifications";
@@ -18,6 +19,7 @@ import type {
 
 export function createSettingsActions(ctx: RpcBridgeActionContext) {
   const {
+    I18n,
     Server,
     Sessions,
     Tabs,
@@ -67,29 +69,17 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
   }
 
   function describeSettingsPatch(patch: ProjectSettingFieldPatch): string {
-    if (patch.pinned !== undefined) return patch.pinned ? "Proyecto fijado" : "Proyecto desfijado";
-    if (patch.paused !== undefined) return patch.paused ? "Coordinador pausado" : "Coordinador reanudado";
-    if (patch.allowCrossProjectMessaging !== undefined) {
-      return patch.allowCrossProjectMessaging
-        ? "Mensajes entre proyectos activados"
-        : "Mensajes entre proyectos desactivados";
-    }
-    if (patch.allowExternalAccess !== undefined) {
-      return patch.allowExternalAccess ? "Acceso externo permitido" : "Acceso externo restringido";
-    }
-    if (patch.autoFixCi !== undefined) return patch.autoFixCi ? "Auto-fix de CI activado" : "Auto-fix de CI desactivado";
-    if (patch.autoEscalateTier !== undefined) {
-      return patch.autoEscalateTier ? "Auto-escalado de tier activado" : "Auto-escalado de tier desactivado";
-    }
-    if (patch.autoContinueAfterLimit !== undefined) {
-      return patch.autoContinueAfterLimit
-        ? "Continuación automática activada"
-        : "Continuación automática desactivada";
-    }
-    if (patch.notifications !== undefined) return "Notificaciones actualizadas";
-    if (patch.icon !== undefined) return "Icono actualizado";
-    if (patch.color !== undefined) return patch.color.trim() ? "Color actualizado" : "Color restablecido";
-    return "Ajustes actualizados";
+    if (patch.pinned !== undefined) return t(I18n, patch.pinned ? "settings.patchPinned" : "settings.patchUnpinned");
+    if (patch.paused !== undefined) return t(I18n, patch.paused ? "settings.patchPaused" : "settings.patchResumed");
+    if (patch.allowCrossProjectMessaging !== undefined) return t(I18n, patch.allowCrossProjectMessaging ? "settings.patchCrossOn" : "settings.patchCrossOff");
+    if (patch.allowExternalAccess !== undefined) return t(I18n, patch.allowExternalAccess ? "settings.patchExternalOn" : "settings.patchExternalOff");
+    if (patch.autoFixCi !== undefined) return t(I18n, patch.autoFixCi ? "settings.patchAutoFixOn" : "settings.patchAutoFixOff");
+    if (patch.autoEscalateTier !== undefined) return t(I18n, patch.autoEscalateTier ? "settings.patchEscalateOn" : "settings.patchEscalateOff");
+    if (patch.autoContinueAfterLimit !== undefined) return t(I18n, patch.autoContinueAfterLimit ? "settings.patchContinueOn" : "settings.patchContinueOff");
+    if (patch.notifications !== undefined) return t(I18n, "settings.patchNotifications");
+    if (patch.icon !== undefined) return t(I18n, "settings.patchIcon");
+    if (patch.color !== undefined) return t(I18n, patch.color.trim() ? "settings.patchColor" : "settings.patchColorReset");
+    return t(I18n, "settings.patchUpdated");
   }
 
   function applyProjectSettingPatch(projectID: string, patch: ProjectSettingFieldPatch): void {
@@ -106,7 +96,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
         if (!res.ok) {
           const current = maps.snapshotsByProject.get(projectID);
           if (current) syncSettingsFieldsFromProject(current.project);
-          reportRpcFailure(res, "No se pudo guardar el ajuste");
+          reportRpcFailure(res, t(I18n, "fail.saveSetting"));
           return;
         }
         const nextSnap = storeSnapshotFromJson(res.json);
@@ -138,14 +128,14 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
             loaded: true,
             disabled: looksDisabled,
             disabledReason: looksDisabled
-              ? res.error || "Las tareas programadas están desactivadas en el servidor."
+              ? res.error || t(I18n, "actions.automationsDisabledServer")
               : null,
             error: looksDisabled ? null : res.error ?? `Error ${res.status}`,
             items: [],
           });
           return;
         }
-        const parsed = parseAutomationsPayload(unwrapRpc(res.json));
+        const parsed = parseAutomationsPayload(unwrapRpc(res.json), I18n);
         maps.automationsByProject.set(projectID, {
           loading: false,
           loaded: true,
@@ -190,11 +180,11 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
       try {
         const res = await Server.RpcAsync<unknown>("projects", "createAutomation", { projectID, name, prompt, schedule });
         if (!res.ok) {
-          reportRpcFailure(res, "No se pudo crear la automatización");
+          reportRpcFailure(res, t(I18n, "fail.createAutomation"));
           return;
         }
         Dialog.Close();
-        toastOk(`Automatización "${name}" programada`);
+        toastOk(t(I18n, "settings.automationScheduled", { name }));
         loadAutomations(projectID, true);
       } finally {
         state.creatingAutomation = false;
@@ -207,10 +197,10 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     if (state.deletingAutomationId === automationId) return;
     task.spawn(async () => {
       const confirmed = await Dialog.ConfirmAsync({
-        title: "Eliminar tarea programada",
-        body: "¿Seguro que quieres eliminar esta automatización?",
-        confirmLabel: "Eliminar",
-        cancelLabel: "Cancelar",
+        title: t(I18n, "settings.deleteAutomationTitle"),
+        body: t(I18n, "settings.deleteAutomationBody"),
+        confirmLabel: t(I18n, "common.delete"),
+        cancelLabel: t(I18n, "common.cancel"),
         destructive: true,
       });
       if (!confirmed) return;
@@ -222,16 +212,16 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
           automationID: automationId,
         });
         if (!res.ok) {
-          reportRpcFailure(res, "No se pudo eliminar la automatización");
+          reportRpcFailure(res, t(I18n, "fail.deleteAutomation"));
           return;
         }
         const deleted = getBool(unwrapRpc(res.json), "deleted") === true;
         if (!deleted) {
-          toastError("No se pudo eliminar la automatización");
+          toastError(t(I18n, "fail.deleteAutomation"));
           loadAutomations(projectID, true);
           return;
         }
-        toastOk("Automatización eliminada");
+        toastOk(t(I18n, "settings.automationDeleted"));
         loadAutomations(projectID, true);
       } finally {
         state.deletingAutomationId = null;
@@ -248,11 +238,11 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
         paused: nextPaused,
       });
       if (!res.ok) {
-        reportRpcFailure(res, "No se pudo cambiar el estado del proyecto");
+        reportRpcFailure(res, t(I18n, "fail.projectState"));
         return;
       }
       storeSnapshotFromJson(res.json);
-      toastOk(nextPaused ? "Proyecto pausado" : "Proyecto reanudado");
+      toastOk(t(I18n, nextPaused ? "settings.projectPaused" : "settings.projectResumed"));
       refreshAll();
     });
   }
@@ -260,20 +250,20 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
   function handleArchiveProject(project: ProjectSummary): void {
     task.spawn(async () => {
       const confirmed = await Dialog.ConfirmAsync({
-        title: `Archivar "${project.name}"`,
-        body: "Se detendrán los hilos en curso y el proyecto se ocultará de la barra lateral. Podrás recuperarlo desde Inicio, en Archivados.",
-        confirmLabel: "Archivar",
-        cancelLabel: "Cancelar",
+        title: t(I18n, "settings.archiveTitle", { name: project.name }),
+        body: t(I18n, "settings.archiveBody"),
+        confirmLabel: t(I18n, "common.archive"),
+        cancelLabel: t(I18n, "common.cancel"),
         destructive: true,
       });
       if (!confirmed) return;
       const res = await Server.RpcAsync<unknown>("projects", "archiveProject", { projectID: project.id });
       if (!res.ok) {
-        reportRpcFailure(res, "No se pudo archivar el proyecto");
+        reportRpcFailure(res, t(I18n, "fail.archiveProject"));
         return;
       }
       storeSnapshotFromJson(res.json);
-      toastOk(`Proyecto "${project.name}" archivado`);
+      toastOk(t(I18n, "settings.projectArchived", { name: project.name }));
       refreshAll();
     });
   }
@@ -282,11 +272,11 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     task.spawn(async () => {
       const res = await Server.RpcAsync<unknown>("projects", "unarchiveProject", { projectID: project.id });
       if (!res.ok) {
-        reportRpcFailure(res, "No se pudo desarchivar el proyecto");
+        reportRpcFailure(res, t(I18n, "fail.unarchiveProject"));
         return;
       }
       storeSnapshotFromJson(res.json);
-      toastOk(`Proyecto "${project.name}" desarchivado`);
+      toastOk(t(I18n, "settings.projectUnarchived", { name: project.name }));
       refreshAll();
     });
   }
@@ -295,23 +285,23 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     task.spawn(async () => {
       const current = project.notifications ?? "important";
       const picked = await Dialog.SelectAsync({
-        title: `Notificaciones de "${project.name}"`,
-        body: "Elige cuándo quieres recibir avisos de este proyecto:",
+        title: t(I18n, "settings.notificationsTitle", { name: project.name }),
+        body: t(I18n, "settings.notificationsBody"),
         options: [
           {
             value: "all",
-            label: "Todas",
-            description: "Cada turno terminado, fallos y avisos que necesiten tu respuesta.",
+            label: t(I18n, "settings.notificationsAll"),
+            description: t(I18n, "settings.notificationsAllDesc"),
           },
           {
             value: "important",
-            label: "Importantes",
-            description: "Cuando el Coordinador publica, un hilo falla o necesita tu respuesta.",
+            label: t(I18n, "settings.notificationsImportant"),
+            description: t(I18n, "settings.notificationsImportantDesc"),
           },
           {
             value: "off",
-            label: "Desactivadas",
-            description: "Sin avisos de escritorio ni punto rojo.",
+            label: t(I18n, "settings.notificationsOff"),
+            description: t(I18n, "settings.notificationsOffDesc"),
           },
         ],
       });
@@ -321,11 +311,11 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
         notifications: picked,
       });
       if (!res.ok) {
-        reportRpcFailure(res, "No se pudieron guardar las notificaciones");
+        reportRpcFailure(res, t(I18n, "fail.saveNotifications"));
         return;
       }
       storeSnapshotFromJson(res.json);
-      toastOk("Notificaciones actualizadas");
+      toastOk(t(I18n, "settings.patchNotifications"));
       refreshAll();
     });
   }
@@ -334,10 +324,10 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     if (restartingCoordinator) return;
     task.spawn(async () => {
       const confirmed = await Dialog.ConfirmAsync({
-        title: `Reiniciar coordinador en "${snap.project.name}"`,
-        body: "Se creará una sesión nueva de Coordinador. Los hilos, la memoria y los artefactos se conservan; la conversación anterior seguirá en su pestaña.",
-        confirmLabel: "Reiniciar coordinador",
-        cancelLabel: "Cancelar",
+        title: t(I18n, "settings.restartCoordinatorTitle", { name: snap.project.name }),
+        body: t(I18n, "settings.restartCoordinatorBody"),
+        confirmLabel: t(I18n, "settings.restartCoordinatorTitleShort"),
+        cancelLabel: t(I18n, "common.cancel"),
       });
       if (!confirmed || restartingCoordinator) return;
       restartingCoordinator = true;
@@ -347,12 +337,12 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
           projectID: snap.project.id,
         });
         if (!res.ok) {
-          reportRpcFailure(res, "No se pudo reiniciar el Coordinador");
+          reportRpcFailure(res, t(I18n, "fail.restartCoordinator"));
           return;
         }
         const nextSnap = storeSnapshotFromJson(res.json);
         if (!nextSnap) {
-          toastError("No se pudo recargar el proyecto tras reiniciar el Coordinador");
+          toastError(t(I18n, "fail.reloadAfterRestart"));
           return;
         }
         if (previousCoordinatorSessionID !== nextSnap.project.coordinatorSessionID) {
@@ -362,7 +352,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
         Dialog.Close();
         Tabs.Open({ sessionId: nextSnap.project.coordinatorSessionID, focus: true });
         Layout.OpenPanel("overview");
-        toastOk("Coordinador reiniciado");
+        toastOk(t(I18n, "settings.coordinatorRestarted"));
         refreshAll(nextSnap.project.coordinatorSessionID);
       } finally {
         restartingCoordinator = false;
@@ -374,16 +364,16 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
   function handleDeleteProject(project: ProjectSummary): void {
     task.spawn(async () => {
       const confirmed = await Dialog.ConfirmAsync({
-        title: `Eliminar "${project.name}"`,
-        body: "Se eliminará el proyecto y su lista de hilos registrados. Esta acción no se puede deshacer.",
-        confirmLabel: "Eliminar proyecto",
-        cancelLabel: "Cancelar",
+        title: t(I18n, "settings.deleteProjectTitle", { name: project.name }),
+        body: t(I18n, "settings.deleteProjectBody"),
+        confirmLabel: t(I18n, "settings.deleteProjectConfirm"),
+        cancelLabel: t(I18n, "common.cancel"),
         destructive: true,
       });
       if (!confirmed) return;
       const res = await Server.RpcAsync<unknown>("projects", "deleteProject", { projectID: project.id });
       if (!res.ok) {
-        reportRpcFailure(res, "No se pudo eliminar el proyecto");
+        reportRpcFailure(res, t(I18n, "fail.deleteProject"));
         return;
       }
       const deletedSnap = maps.snapshotsByProject.get(project.id);
@@ -406,7 +396,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
       callbacks.updateAppBadge();
       callbacks.ensureLiveElapsedTicker();
       signals.all();
-      toastOk(`Proyecto "${project.name}" eliminado`);
+      toastOk(t(I18n, "settings.projectDeleted", { name: project.name }));
       refreshAll();
     });
   }
@@ -414,21 +404,21 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
   function handleSaveProjectSettings(snap: ProjectSnapshot): void {
     const name = editors.settingsNameEditor.Text().trim();
     if (!name) {
-      toastError("El nombre del proyecto no puede estar vacío");
+      toastError(t(I18n, "settings.nameEmpty"));
       return;
     }
     if (state.savingSettings) return;
     const rawMax = editors.settingsMaxConcurrentEditor.Text().trim();
     const parsedMax = rawMax === "" ? 0 : Number(rawMax);
     if (!Number.isFinite(parsedMax) || parsedMax < 0) {
-      toastError("Máx. hilos simultáneos debe ser un número mayor o igual a 0");
+      toastError(t(I18n, "settings.maxConcurrentInvalid"));
       return;
     }
 
     const projectID = snap.project.id;
     const goal = editors.settingsGoalEditor.Text().trim();
     const instructions = editors.settingsInstructionsEditor.Text().trim();
-    const instructionsError = instructionsLimitError(instructions);
+    const instructionsError = instructionsLimitError(instructions, I18n);
     if (instructionsError) {
       toastError(instructionsError);
       return;
@@ -467,24 +457,24 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
           ...(allowExternalAccessChanged ? { allowExternalAccess } : {}),
         });
         if (!res.ok) {
-          reportRpcFailure(res, "No se pudieron guardar los ajustes");
+          reportRpcFailure(res, t(I18n, "fail.saveSettings"));
           return;
         }
         const savedSnap = storeSnapshotFromJson(res.json);
         if (!savedSnap) {
-          toastError("No se pudo recargar el proyecto tras guardar los ajustes");
+          toastError(t(I18n, "fail.reloadAfterSave"));
           return;
         }
         syncSettingsFieldsFromProject(savedSnap.project);
-        toastOk("Ajustes del proyecto guardados");
+        toastOk(t(I18n, "settings.saved"));
         const savedVerifyCommand = readSavedVerifyCommand(savedSnap.project);
         if (savedVerifyCommand.length > 0 && savedVerifyCommand !== previousVerifyCommand) {
           Dialog.Close();
           const confirmed = await Dialog.ConfirmAsync({
-            title: "Confirmar comando de verificación",
-            body: buildVerifyCommandDialogBody(savedVerifyCommand),
-            confirmLabel: "Confirmar comando",
-            cancelLabel: "Dejar pendiente",
+            title: t(I18n, "settings.verifyConfirmTitle"),
+            body: buildVerifyCommandDialogBody(savedVerifyCommand, I18n),
+            confirmLabel: t(I18n, "settings.verifyConfirmConfirm"),
+            cancelLabel: t(I18n, "settings.verifyPendingLeave"),
           });
           if (confirmed) {
             const confirmRes = await Server.RpcAsync<unknown>("projects", "confirmVerifyCommand", {
@@ -492,16 +482,16 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
               verifyCommand: savedVerifyCommand,
             });
             if (!confirmRes.ok) {
-              reportRpcFailure(confirmRes, "No se pudo confirmar el comando de verificación");
+              reportRpcFailure(confirmRes, t(I18n, "fail.confirmVerify"));
             } else if (!storeSnapshotFromJson(confirmRes.json)) {
-              toastError("No se pudo recargar el proyecto tras confirmar el comando");
+              toastError(t(I18n, "fail.reloadAfterConfirm"));
             } else {
-              toastOk("Comando de verificación confirmado");
+              toastOk(t(I18n, "settings.verifyConfirmed"));
             }
           } else {
             Toast.Info(
-              "Comando de verificación pendiente",
-              "Puedes confirmarlo desde Ajustes cuando quieras.",
+              t(I18n, "settings.verifyPendingTitle"),
+              t(I18n, "settings.verifyPendingBody"),
             );
           }
         }
@@ -524,16 +514,16 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
       try {
         const res = await Server.RpcAsync<unknown>("projects", "writeMemory", { projectID, key, content });
         if (!res.ok) {
-          reportRpcFailure(res, "No se pudo guardar la memoria");
+          reportRpcFailure(res, t(I18n, "fail.saveMemory"));
           return;
         }
         if (!storeSnapshotFromJson(res.json)) {
-          toastError("No se pudo recargar el proyecto tras guardar la memoria");
+          toastError(t(I18n, "fail.reloadAfterMemory"));
           return;
         }
         editors.memoryKeyEditor.SetText("");
         editors.memoryContentEditor.SetText("");
-        toastOk(`Memoria "${key}" guardada`);
+        toastOk(t(I18n, "settings.memorySaved", { key }));
       } finally {
         state.addingMemory = false;
         signals.all();
@@ -545,10 +535,10 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
     if (state.memoryBusyKey === key) return;
     task.spawn(async () => {
       const confirmed = await Dialog.ConfirmAsync({
-        title: "Eliminar entrada de memoria",
-        body: `Se eliminará la entrada "${key}" de la memoria compartida del proyecto. Esta acción no se puede deshacer.`,
-        confirmLabel: "Eliminar",
-        cancelLabel: "Cancelar",
+        title: t(I18n, "settings.deleteMemoryTitle"),
+        body: t(I18n, "settings.deleteMemoryBody", { key }),
+        confirmLabel: t(I18n, "common.delete"),
+        cancelLabel: t(I18n, "common.cancel"),
         destructive: true,
       });
       if (!confirmed) return;
@@ -559,14 +549,14 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
       try {
         const res = await Server.RpcAsync<unknown>("projects", "deleteMemory", { projectID, key });
         if (!res.ok) {
-          reportRpcFailure(res, "No se pudo borrar la entrada de memoria");
+          reportRpcFailure(res, t(I18n, "fail.deleteMemory"));
           return;
         }
         if (!storeSnapshotFromJson(res.json)) {
-          toastError("No se pudo recargar el proyecto tras eliminar la memoria");
+          toastError(t(I18n, "fail.reloadAfterDeleteMemory"));
           return;
         }
-        toastOk(`Memoria "${key}" eliminada`);
+        toastOk(t(I18n, "settings.memoryDeleted", { key }));
       } finally {
         state.memoryBusyKey = null;
         signals.all();
@@ -590,7 +580,7 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
       try {
         const res = await Server.RpcAsync<unknown>("projects", "getWorkspaceOverview", {});
         if (!res.ok) {
-          state.missionControlError = res.error ?? `Error ${res.status} al cargar Mission Control`;
+          state.missionControlError = res.error ?? t(I18n, "settings.missionControlError", { status: res.status });
         } else {
           state.missionControlOverview = parseWorkspaceOverview(unwrapRpc(res.json));
           state.missionControlError = null;
@@ -626,15 +616,15 @@ export function createSettingsActions(ctx: RpcBridgeActionContext) {
           decision,
         });
         if (!res.ok) {
-          reportRpcFailure(res, "No se pudo responder a la solicitud");
+          reportRpcFailure(res, t(I18n, "fail.answerRequest"));
           return;
         }
         const label =
           decision === "deny"
-            ? "Solicitud denegada"
+            ? t(I18n, "settings.approvalDenied")
             : decision === "always"
-              ? "Solicitud permitida siempre"
-              : "Solicitud permitida una vez";
+              ? t(I18n, "settings.approvalAlways")
+              : t(I18n, "settings.approvalOnce");
         toastOk(label);
         refreshAll(sessionId);
       } finally {

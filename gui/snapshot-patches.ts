@@ -16,6 +16,7 @@ export interface SnapshotPatchesDeps {
   maps: GuiMaps;
   App: AppService;
   Sessions: SessionsService;
+  I18n: I18nService;
   fireSidebar: () => void;
   firePanel: () => void;
   fireLive: () => void;
@@ -46,7 +47,7 @@ export interface SnapshotPatches {
 }
 
 export function createSnapshotPatches(deps: SnapshotPatchesDeps): SnapshotPatches {
-  const { state, maps, App, Sessions, fireSidebar, firePanel, fireLive, notifyThreadTransition } = deps;
+  const { state, maps, App, Sessions, I18n, fireSidebar, firePanel, fireLive, notifyThreadTransition } = deps;
   const registeredOwners = new Map<string, string>();
   let projectOwners = new Set<string>();
   let lastBadgeValue = -1;
@@ -54,7 +55,7 @@ export function createSnapshotPatches(deps: SnapshotPatchesDeps): SnapshotPatche
 
   /** Labels each project's row in the host's list, and clears the rows of deleted projects. */
   function syncProjectOwners(): void {
-    const next = planProjectOwners(state.projects);
+    const next = planProjectOwners(state.projects, I18n);
     for (const [sessionID, owner] of next) setOwnerOnce(sessionID, owner.badge, owner.hideFromList);
     for (const sessionID of projectOwners) {
       if (next.has(sessionID)) continue;
@@ -115,7 +116,7 @@ export function createSnapshotPatches(deps: SnapshotPatchesDeps): SnapshotPatche
     maps.snapshotsByProject.set(snapshot.project.id, snapshot);
     maps.snapshotsBySession.set(snapshot.project.coordinatorSessionID, snapshot);
     if (!state.projects.some((item) => item.id === snapshot.project.id)) {
-      setOwnerOnce(snapshot.project.coordinatorSessionID, "Proyecto", projectArchived);
+      setOwnerOnce(snapshot.project.coordinatorSessionID, I18n.T("badge.project"), projectArchived);
     }
     for (const thread of snapshot.threads) {
       maps.snapshotsBySession.set(thread.sessionID, snapshot);

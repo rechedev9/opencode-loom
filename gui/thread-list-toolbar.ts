@@ -1,7 +1,9 @@
 import ui from "@opencode/ui";
+import { t, type Translator } from "./i18n.ts";
 import type { ThreadFilterMode, ThreadPrInfo, ThreadRecord, ThreadSortMode, ThreadStatus } from "./types";
 
-export function filterModeLabel(mode: ThreadFilterMode): string {
+export function filterModeLabel(mode: ThreadFilterMode, translator?: Translator): string {
+  if (translator) return t(translator, `filter.${mode === "pr" ? "pr" : mode}`);
   if (mode === "waiting") return "Esperando";
   if (mode === "working") return "Trabajando";
   if (mode === "pr") return "Con PR";
@@ -9,7 +11,8 @@ export function filterModeLabel(mode: ThreadFilterMode): string {
   return "Todos";
 }
 
-export function sortModeLabel(mode: ThreadSortMode): string {
+export function sortModeLabel(mode: ThreadSortMode, translator?: Translator): string {
+  if (translator) return t(translator, `sort.${mode}`);
   if (mode === "priority") return "Prioridad";
   if (mode === "oldest") return "Más antiguos";
   return "Recientes";
@@ -80,7 +83,7 @@ export function renderCompactPrBadge(prLabel: string, prInfo?: ThreadPrInfo): Ui
   });
 }
 
-export function renderPrListIndicator(prInfo?: ThreadPrInfo): UiNode[] {
+export function renderPrListIndicator(prInfo?: ThreadPrInfo, translator?: Translator): UiNode[] {
   if (!prInfo) return [];
   if (prInfo.state === "MERGED") {
     return [
@@ -94,7 +97,7 @@ export function renderPrListIndicator(prInfo?: ThreadPrInfo): UiNode[] {
   }
   if (prInfo.state === "CLOSED") {
     return [
-      ui.text("cerrada", {
+      ui.text(translator ? t(translator, "prList.closed") : "cerrada", {
         size: 10,
         color: "text-muted",
         mono: true,

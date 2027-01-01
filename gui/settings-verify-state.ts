@@ -1,3 +1,5 @@
+import { t, type Translator } from "./i18n.ts";
+
 export interface CrossProjectPermissionLists {
   readonly read: string[];
   readonly manage: string[];
@@ -32,8 +34,8 @@ export function isVerifyCommandPending(project: unknown): boolean {
   return readSavedVerifyCommand(project).length > 0 && pending === true;
 }
 
-export function buildVerifyCommandDialogBody(command: string): string {
-  return `Comando de verificación:\n${command}\n\nSe ejecutará automáticamente al terminar los hilos que modifiquen archivos. Si lo cancelas, el resto de ajustes quedará guardado y el comando quedará pendiente de confirmación en Ajustes.`;
+export function buildVerifyCommandDialogBody(command: string, translator?: Translator): string {
+  return translator ? t(translator, "verify.dialogBody", { command }) : `Comando de verificación:\n${command}\n\nSe ejecutará automáticamente al terminar los hilos que modifiquen archivos. Si lo cancelas, el resto de ajustes quedará guardado y el comando quedará pendiente de confirmación en Ajustes.`;
 }
 
 export function readCrossProjectPermissionLists(project: unknown): CrossProjectPermissionLists {

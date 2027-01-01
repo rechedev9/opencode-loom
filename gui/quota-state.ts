@@ -1,4 +1,5 @@
 import { getArray, getBool, getNumber, getProp, getString, unwrapRpc } from "./parsers-common";
+import { t, type Translator } from "./i18n.ts";
 import {
   goProvider,
   parseUsageBreakdown,
@@ -123,6 +124,7 @@ export function createQuotaController(
   Server: ServerService,
   fire: () => void,
   panelVisible?: () => boolean,
+  translator?: Translator,
 ): QuotaController {
   let state: QuotaState = {
     configured: false,
@@ -246,20 +248,20 @@ export function createQuotaController(
           } else {
             state = {
               ...state,
-              usage: { ...state.usage, loading: false, error: "La respuesta de gasto no es válida" },
+              usage: { ...state.usage, loading: false, error: translator ? t(translator, "quota.invalidSpendResponse") : "La respuesta de gasto no es válida" },
             };
           }
         } else {
           state = {
             ...state,
-            usage: { ...state.usage, loading: false, error: "No se pudieron cargar los datos de gasto" },
+            usage: { ...state.usage, loading: false, error: translator ? t(translator, "quota.spendLoadFailed") : "No se pudieron cargar los datos de gasto" },
           };
         }
       } catch {
         if (!disposed) {
           state = {
             ...state,
-            usage: { ...state.usage, loading: false, error: "No se pudieron cargar los datos de gasto" },
+            usage: { ...state.usage, loading: false, error: translator ? t(translator, "quota.spendLoadFailed") : "No se pudieron cargar los datos de gasto" },
           };
         }
       } finally {

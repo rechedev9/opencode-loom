@@ -1,3 +1,5 @@
+import { hasKey, t, type Translator } from "./i18n.ts";
+
 export type ProjectTemplateId = "blank" | "code-repo" | "monorepo" | "research";
 
 export interface TemplateModelTiers {
@@ -53,6 +55,35 @@ export function filterAvailableModelTiers(
     else skipped.push({ tier, model });
   }
   return { tiers: next, skipped };
+}
+
+// Localisation for `label` / `description` (display only) and for
+// `goal` / `instructions` at dialog-set time. The raw `PROJECT_TEMPLATES`
+// entries keep their Spanish text as the translator-less fallback, and
+// `goal` / `instructions` fall back to that Spanish source when a catalog
+// key is missing (never to the key string). A localized `goal` /
+// `instructions` value is what gets persisted for a new project, so
+// existing projects keep their saved text.
+export function templateLabel(template: ProjectTemplate, translator?: Translator): string {
+  return translator ? t(translator, `templates.${template.id}.label`) : template.label;
+}
+
+export function templateDescription(template: ProjectTemplate, translator?: Translator): string {
+  return translator ? t(translator, `templates.${template.id}.description`) : template.description;
+}
+
+export function templateGoal(template: ProjectTemplate, translator?: Translator): string {
+  if (!template.goal || template.id === "blank") return "";
+  if (!translator) return template.goal;
+  const key = `templates.${template.id}.goal`;
+  return hasKey(translator, key) ? t(translator, key) : template.goal;
+}
+
+export function templateInstructions(template: ProjectTemplate, translator?: Translator): string {
+  if (template.id === "blank") return "";
+  if (!translator) return template.instructions;
+  const key = `templates.${template.id}.instructions`;
+  return hasKey(translator, key) ? t(translator, key) : template.instructions;
 }
 
 export const PROJECT_TEMPLATES: readonly ProjectTemplate[] = [

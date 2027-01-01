@@ -23,6 +23,7 @@ import {
   type UsageRowView,
 } from "./quota-model";
 import type { QuotaController, QuotaState } from "./quota-state";
+import { t, localeId, type Translator, addLocalized } from "./i18n.ts";
 
 const RING_SIZE = 18;
 const RING_RADII = [7.5, 4];
@@ -41,15 +42,16 @@ const LEVEL_TONE: Record<QuotaLevel, "success" | "warning" | "danger"> = {
   danger: "danger",
 };
 
-const ERROR_TEXT: Record<string, string> = {
-  credential_expired: "La sesión ha caducado: ábrela de nuevo en su programa",
-  missing_credential: "Falta la credencial",
-  credential_unreadable: "No se pudo leer la credencial",
-  cli_not_found: "No se encuentra su programa",
-  rate_limited: "Demasiadas consultas: se reintenta más tarde",
+const ERROR_KEYS: Record<string, string> = {
+  credential_expired: "quota.error.credential_expired",
+  missing_credential: "quota.error.missing_credential",
+  credential_unreadable: "quota.error.credential_unreadable",
+  cli_not_found: "quota.error.cli_not_found",
+  rate_limited: "quota.error.rate_limited",
 };
 
 export interface QuotaUiDeps {
+  readonly I18n: I18nService;
   readonly controller: QuotaController;
   readonly signal: { Version(): number };
   readonly Sessions: SessionsService;
@@ -84,26 +86,26 @@ function ringShapes(forecasts: readonly QuotaForecast[]): CanvasOp[] {
   return shapes;
 }
 
-function renderDial(provider: QuotaProviderView, now: number, showName: boolean): UiNode {
+function renderDial(provider: QuotaProviderView, now: number, showName: boolean, translator: Translator): UiNode {
   const rings = ringWindows(provider);
   const forecasts = rings.map((window) => forecastWindow(window, now, provider.fetchedAt));
   const parts: string[] = rings.map((window, index) => {
     const forecast = forecasts[index];
     return forecast
-      ? `${windowTitle(provider, window)}: queda ${formatLeft(forecast.left)}. ${describeForecast(forecast, now)}`
+      ? t(translator, "quota.leftLine", { title: windowTitle(provider, window, translator), left: formatLeft(forecast.left, translator), forecast: describeForecast(forecast, now, translator) })
       : "";
   });
   let text = "—";
   let level: QuotaLevel = "ok";
   if (forecasts.length > 0) {
-    text = formatLeft(Math.min(...forecasts.map((forecast) => forecast.left)));
+    text = formatLeft(Math.min(...forecasts.map((forecast) => forecast.left)), translator);
     level = worstLevel(forecasts.map((forecast) => forecast.level));
   } else if (provider.balanceAmount !== null) {
-    text = formatBalance(provider.balanceAmount, provider.balanceCurrency);
+    text = formatBalance(provider.balanceAmount, provider.balanceCurrency, translator);
     level = balanceLevel(provider.balanceAmount);
-    parts.push(`Saldo: ${text}`);
+    parts.push(t(translator, "quota.balanceLine", { value: text }));
   } else {
-    parts.push("sin datos");
+    parts.push(t(translator, "quota.noDataLine"));
   }
   const help = `${provider.name}\n${parts.join("\n")}`;
 
@@ -122,13 +124,13 @@ function renderDial(provider: QuotaProviderView, now: number, showName: boolean)
   ]);
 }
 
-function renderProviderCard(provider: QuotaProviderView, now: number): UiNode {
+function renderProviderCard(provider: QuotaProviderView, now: number, translator: Translator): UiNode {
   const notes: string[] = [];
   if (!provider.available) {
-    notes.push(ERROR_TEXT[provider.errorCode ?? ""] ?? "No se ha podido leer");
+    notes.push(ERROR_KEYS[provider.errorCode ?? ""] ? t(translator, ERROR_KEYS[provider.errorCode ?? ""] ?? "quota.error.unreadable") : t(translator, "quota.error.unreadable"));
   }
-  if (provider.stale && provider.fetchedAt !== null) notes.push(`Dato de hace ${formatSpan(now - provider.fetchedAt)}`);
-  if (!provider.official) notes.push("Fuente no oficial");
+  if (provider.stale && provider.fetchedAt !== null) notes.push(t(translator, "quota.dataAgo", { span: formatSpan(now - provider.fetchedAt, translator) }));
+  if (!provider.official) notes.push(t(translator, "quota.nonOfficial"));
 
   return ui.frame(
     {
@@ -148,7 +150,7 @@ function renderProviderCard(provider: QuotaProviderView, now: number): UiNode {
         ui.text(provider.name, { size: 13, weight: "medium", color: "text-strong" }),
         ...(provider.balanceAmount !== null
           ? [
-              ui.text(formatBalance(provider.balanceAmount, provider.balanceCurrency), {
+              ui.text(formatBalance(provider.balanceAmount, provider.balanceCurrency, translator), {
                 size: 13,
                 weight: "medium",
                 tabular: true,
@@ -161,8 +163,8 @@ function renderProviderCard(provider: QuotaProviderView, now: number): UiNode {
         const forecast = forecastWindow(window, now, provider.fetchedAt);
         return ui.col({ key: `quota-${provider.id}-${window.id}`, w: "full", gap: 4 }, [
           ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
-            ui.text(windowTitle(provider, window), { size: 12, color: "text-base" }),
-            ui.text(`Queda ${formatLeft(forecast.left)}`, {
+            ui.text(windowTitle(provider, window, translator), { size: 12, color: "text-base" }),
+            ui.text(t(translator, "quota.left", { left: formatLeft(forecast.left, translator) }), {
               size: 12,
               tabular: true,
               noWrap: true,
@@ -182,7 +184,7 @@ function quotaKey(state: QuotaState, version: number): string {
   return `${version}:${state.refreshing ? 1 : 0}:${state.readAt ?? 0}:${state.usageRange}:${state.usage.loading ? 1 : 0}:${state.usage.readAt ?? 0}`;
 }
 
-function renderUsageList(title: string, rows: readonly UsageRowView[], emptyText: string): UiNode[] {
+function renderUsageList(title: string, rows: readonly UsageRowView[], emptyText: string, translator: Translator): UiNode[] {
   return [
     ui.text(title, { size: 11, weight: "semibold", color: "text-muted" }),
     ...(rows.length === 0
@@ -191,7 +193,7 @@ function renderUsageList(title: string, rows: readonly UsageRowView[], emptyText
           ui.col({ key: `usage-${title}-${row.id}`, w: "full", gap: 1 }, [
             ui.row({ w: "full", align: "center", gap: 8 }, [
               ui.text(row.label, { size: 12, color: "text-base", noWrap: true, truncate: true, grow: 1, shrink: true, minW: 0 }),
-              ui.text(`${formatTokens(row.totalTokens)} tok`, {
+              ui.text(t(translator, "settings.tok", { value: formatTokens(row.totalTokens, translator) }), {
                 size: 11,
                 color: "text-muted",
                 tabular: true,
@@ -199,36 +201,37 @@ function renderUsageList(title: string, rows: readonly UsageRowView[], emptyText
                 shrink: false,
               }),
             ]),
-            ui.text(formatUsageCost(row.chargedUsd, row.equivalentUsd), { ...TEXT_FAINT, tabular: true, wrap: true }),
+            ui.text(formatUsageCost(row.chargedUsd, row.equivalentUsd, translator), { ...TEXT_FAINT, tabular: true, wrap: true }),
           ]),
         )),
   ];
 }
 
 function renderSpendSection(view: View, deps: QuotaUiDeps, state: QuotaState, now: number): UiNode {
+  const { I18n } = deps;
   const usage = state.usage;
   const data = usage.data;
   const status = usage.loading
-    ? "Actualizando gasto..."
+    ? t(I18n, "quota.updatingSpend")
     : data !== null && usage.readAt !== null
-      ? `Gasto actualizado hace ${formatSpan(now - usage.readAt)}`
+      ? t(I18n, "quota.spendUpdatedAgo", { span: formatSpan(now - usage.readAt, I18n) })
       : null;
   const children: UiNode[] = [
     ui.divider(),
     ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
-      ui.text("Gasto", { size: 13, weight: "medium", color: "text-strong" }),
+      ui.text(t(I18n, "quota.spend"), { size: 13, weight: "medium", color: "text-strong" }),
       ...(status !== null ? [ui.text(status, { ...TEXT_FAINT, noWrap: true, shrink: false })] : []),
     ]),
   ];
 
   if (data === null) {
     if (usage.loading) {
-      children.push(ui.text("Cargando gasto...", TEXT_HINT));
+      children.push(ui.text(t(I18n, "quota.loadingSpend"), TEXT_HINT));
     } else if (usage.error !== null) {
       children.push(ui.text(usage.error, { size: 11, color: "status-danger", wrap: true }));
       children.push(
         ui.button({
-          text: "Reintentar",
+          text: t(I18n, "quota.retry"),
           icon: "refresh",
           size: "small",
           variant: "outline",
@@ -236,7 +239,7 @@ function renderSpendSection(view: View, deps: QuotaUiDeps, state: QuotaState, no
         }),
       );
     } else {
-      children.push(ui.text("Sin datos de gasto todavía.", TEXT_HINT));
+      children.push(ui.text(t(I18n, "quota.noSpendData"), TEXT_HINT));
     }
     return ui.col({ w: "full", gap: 10 }, children);
   }
@@ -249,14 +252,14 @@ function renderSpendSection(view: View, deps: QuotaUiDeps, state: QuotaState, no
       key: "quota-usage-range",
       value: state.usageRange,
       showLabels: true,
-      items: USAGE_RANGES.map((range) => ({ id: range.id, label: range.label })),
+      items: USAGE_RANGES.map((range) => ({ id: range.id, label: t(I18n, `quota.range.${range.id}`) })),
       onChange: view.Handler((event) => deps.controller.setUsageRange(usageRangeOf(event.value))),
     }),
   );
 
   const window = usageWindowFor(data, state.usageRange);
   const activeFreeLimits = data.freeLimits.filter((limit) => limit.until > now);
-  for (const line of freeLimitLines(data.freeLimits, now)) {
+  for (const line of freeLimitLines(data.freeLimits, now, I18n)) {
     children.push(
       ui.text(line, {
         size: 11,
@@ -268,8 +271,8 @@ function renderSpendSection(view: View, deps: QuotaUiDeps, state: QuotaState, no
   }
   children.push(
     ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
-      ui.text("Total del periodo", { size: 12, weight: "medium", color: "text-base" }),
-      ui.text(`${formatTokens(window.totals.totalTokens)} tok`, {
+      ui.text(t(I18n, "quota.periodTotal"), { size: 12, weight: "medium", color: "text-base" }),
+      ui.text(t(I18n, "settings.tok", { value: formatTokens(window.totals.totalTokens, I18n) }), {
         size: 12,
         weight: "medium",
         color: "text-strong",
@@ -277,26 +280,24 @@ function renderSpendSection(view: View, deps: QuotaUiDeps, state: QuotaState, no
         noWrap: true,
       }),
     ]),
-    ui.text(formatUsageCost(window.totals.chargedUsd, window.totals.equivalentUsd), {
+    ui.text(formatUsageCost(window.totals.chargedUsd, window.totals.equivalentUsd, I18n), {
       size: 12,
       color: "text-muted",
       tabular: true,
       wrap: true,
     }),
   );
-  children.push(...renderUsageList("Por modelo", window.models, "Sin consumo por modelo en este periodo."));
-  children.push(...renderUsageList("Por hilo", window.threads, "Sin consumo por hilo en este periodo."));
-  children.push(ui.text(usageSinceNote(data), { ...TEXT_HINT, wrap: true }));
+  children.push(...renderUsageList(t(I18n, "quota.byModel"), window.models, t(I18n, "quota.noModelConsumption"), I18n));
+  children.push(...renderUsageList(t(I18n, "quota.byThread"), window.threads, t(I18n, "quota.noThreadConsumption"), I18n));
+  children.push(ui.text(usageSinceNote(data, I18n), { ...TEXT_HINT, wrap: true }));
   children.push(
-    ui.text(
-      "Importes a precio de catálogo: con suscripción (Claude Agent, Antigravity, OpenCode Go, Google AI Plan) son un equivalente, no un cargo.",
-      { ...TEXT_FAINT, wrap: true },
-    ),
+    ui.text(t(I18n, "quota.catalogNote"), { ...TEXT_FAINT, wrap: true }),
   );
   return ui.col({ w: "full", gap: 10 }, children);
 }
 
 function renderQuotaBody(view: View, deps: QuotaUiDeps): UiNode {
+  const { I18n } = deps;
   const state = deps.controller.state();
   const now = Date.now();
   const subscriptionNodes: UiNode[] = [];
@@ -304,9 +305,9 @@ function renderQuotaBody(view: View, deps: QuotaUiDeps): UiNode {
     subscriptionNodes.push(
       renderEmptyState({
         icon: "window-analytics",
-        title: "Medidor sin configurar",
-        body: "Crea ~/.config/opencode/loom-quota.json con el comando que lee tus cuotas. El README explica el formato.",
-        actionLabel: "Comprobar de nuevo",
+        title: t(I18n, "quota.unconfiguredTitle"),
+        body: t(I18n, "quota.unconfiguredBody"),
+        actionLabel: t(I18n, "quota.checkAgain"),
         actionIcon: "refresh",
         onAction: view.Handler(() => {
           deps.controller.refresh(true);
@@ -316,8 +317,8 @@ function renderQuotaBody(view: View, deps: QuotaUiDeps): UiNode {
     );
   } else {
     const status = state.refreshing
-      ? "Actualizando..."
-      : (state.error ?? (state.readAt === null ? "Sin datos" : `Leído hace ${formatSpan(now - state.readAt)}`));
+      ? t(I18n, "quota.updating")
+      : (state.error ?? (state.readAt === null ? t(I18n, "quota.noData") : t(I18n, "quota.readAgo", { span: formatSpan(now - state.readAt, I18n) })));
     subscriptionNodes.push(
       ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
         ui.text(status, LABEL_MUTED),
@@ -325,8 +326,8 @@ function renderQuotaBody(view: View, deps: QuotaUiDeps): UiNode {
           icon: "refresh",
           size: "small",
           variant: "ghost",
-          label: "Actualizar cuotas y gasto",
-          help: "Actualizar cuotas y gasto",
+          label: t(I18n, "quota.refreshQuotas"),
+          help: t(I18n, "quota.refreshQuotas"),
           disabled: state.refreshing,
           onPress: view.Handler(() => {
             deps.controller.refresh(true);
@@ -334,15 +335,15 @@ function renderQuotaBody(view: View, deps: QuotaUiDeps): UiNode {
           }),
         }),
       ]),
-      ...state.providers.map((provider) => renderProviderCard(provider, now)),
-      ui.text("Rojo: a este ritmo se agota antes de reiniciarse.", { ...TEXT_HINT, wrap: true }),
+      ...state.providers.map((provider) => renderProviderCard(provider, now, I18n)),
+      ui.text(t(I18n, "quota.redNote"), { ...TEXT_HINT, wrap: true }),
     );
   }
   return ui.col({ w: "full", gap: 10 }, [...subscriptionNodes, renderSpendSection(view, deps, state, now)]);
 }
 
 export function registerQuotaUi(ctx: WindowContext, deps: QuotaUiDeps): void {
-  const { controller, signal, Sessions, Layout, Dialog } = deps;
+  const { I18n, controller, signal, Sessions, Layout, Dialog } = deps;
 
   // Panels belong to a session, so Home shows the same content in a dialog.
   const openQuota = (): void => {
@@ -366,7 +367,7 @@ export function registerQuotaUi(ctx: WindowContext, deps: QuotaUiDeps): void {
       const state = controller.state();
       if (!state.configured || state.providers.length === 0) return null;
       const showName = props.width === undefined || props.width >= NAMES_MIN_WIDTH;
-      return view.Memo("quota-rings", `${quotaKey(state, version)}:${showName ? 1 : 0}`, () => {
+      return view.Memo("quota-rings", `${quotaKey(state, version)}:${showName ? 1 : 0}:${localeId(I18n)}`, () => {
         const now = Date.now();
         return ui.row(
           {
@@ -379,10 +380,10 @@ export function registerQuotaUi(ctx: WindowContext, deps: QuotaUiDeps): void {
             hover: "surface-hover",
             press: "surface-press",
             cursor: "pointer",
-            label: "Abrir cuotas",
+            label: t(I18n, "quota.openQuotas"),
             onPress: view.Handler(openQuota),
           },
-          state.providers.map((provider) => renderDial(provider, now, showName)),
+          state.providers.map((provider) => renderDial(provider, now, showName, I18n)),
         );
       });
     },
@@ -390,8 +391,9 @@ export function registerQuotaUi(ctx: WindowContext, deps: QuotaUiDeps): void {
 
   ctx.AddPanel({
     id: "quota",
-    title: "Cuotas",
-    description: "Lo que queda en cada suscripción y cuándo se reinicia",
+    title: t(I18n, "quota.title"),
+    tabTitle: () => t(I18n, "quota.title"),
+    description: t(I18n, "quota.description"),
     icon: "window-analytics",
     width: 380,
     enabled: true,
@@ -405,29 +407,29 @@ export function registerQuotaUi(ctx: WindowContext, deps: QuotaUiDeps): void {
     render: (view) => {
       controller.usageDrawn("panel");
       const version = signal.Version();
-      return view.Memo("quota-panel", quotaKey(controller.state(), version), () =>
+      return view.Memo("quota-panel", `${quotaKey(controller.state(), version)}:${localeId(I18n)}`, () =>
         ui.col({ w: "full", h: "full", scrollY: true, px: 12, py: 12 }, [renderQuotaBody(view, deps)]),
       );
     },
   });
 
-  ctx.AddDialog({
+  addLocalized(I18n.Changed, () => ctx.AddDialog({
     id: "quota",
-    title: "Cuotas",
+    title: t(I18n, "quota.title"),
     onDismiss: () => {
       controller.setUsageDialogOpen(false);
     },
     render: (view) => {
       controller.usageDrawn("dialog");
       const version = signal.Version();
-      return view.Memo("quota-dialog", quotaKey(controller.state(), version), () =>
+      return view.Memo("quota-dialog", `${quotaKey(controller.state(), version)}:${localeId(I18n)}`, () =>
         ui.col({ w: "full" }, [
-          ui.dialogHeader({ title: "Cuotas" }),
+          ui.dialogHeader({ title: t(I18n, "quota.title") }),
           ui.col({ w: "full", px: 16, pb: 16 }, [renderQuotaBody(view, deps)]),
         ]),
       );
     },
-  });
+  }));
 
-  ctx.AddCommand({ id: "quota", title: "Loom: Ver cuotas", run: openQuota });
+  addLocalized(I18n.Changed, () => ctx.AddCommand({ id: "quota", title: t(I18n, "quota.command"), run: openQuota }));
 }

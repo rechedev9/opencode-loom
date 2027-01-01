@@ -1,5 +1,7 @@
 import ui from "@opencode/ui";
-import { GROUP_ORDER, LABEL_FIELD, LABEL_MUTED } from "./constants";
+import { GROUP_ORDER, groupSpecs, LABEL_FIELD, LABEL_MUTED } from "./constants";
+import { t, localeId, addLocalized } from "./i18n";
+import { displaySubtitle } from "./stored-text";
 import { formatCountdown, formatQueuedLabel, formatRelativeTime, formatSnoozedUntilLabel, getPrStatusColor, renderEmptyState, statusIcon } from "./format";
 import { formatModelRef, isModelTier } from "./parsers-common";
 import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
@@ -30,7 +32,8 @@ function renderArtifactsCollapse(
   snap: ProjectSnapshot,
   sessionId: string,
   callbacks?: ThreadViewActions,
-): UiNode {
+ ): UiNode {
+  const { I18n } = app.services;
   const isOpen = expandedArtifacts.has(snap.project.id);
   const count = snap.project.artifacts.length;
 
@@ -57,7 +60,7 @@ function renderArtifactsCollapse(
       },
       [
         ui.row({ align: "center", gap: 5 }, [
-          ui.text(`Artefactos · ${count}`, LABEL_MUTED),
+          ui.text(t(I18n, "list.artifacts", { count }), LABEL_MUTED),
           ui.icon(isOpen ? "chevron-down" : "chevron-right", {
             size: 11,
             color: "icon-weaker",
@@ -126,7 +129,8 @@ function renderThreadRow(
   sessionId: string,
   isCompact: boolean,
   callbacks?: ThreadViewActions,
-): UiNode {
+ ): UiNode {
+  const { I18n } = app.services;
   const cachedTimeline = app.timelinesByThread.get(thread.id);
   const cachedPerms = cachedTimeline?.pendingPermissions ?? [];
   const threadPerms = mergePermissions(extractPendingPermissions(thread), cachedPerms);
@@ -136,10 +140,10 @@ function renderThreadRow(
   );
   const subtitleText =
     thread.status === "snoozed"
-      ? formatSnoozedUntilLabel(thread.snoozedUntil)
+      ? formatSnoozedUntilLabel(thread.snoozedUntil, I18n)
       : thread.status === "queued"
-        ? formatQueuedLabel(thread, snap.threads)
-        : thread.waitingReason ?? thread.subtitle;
+        ? formatQueuedLabel(thread, snap.threads, I18n)
+        : displaySubtitle(thread.waitingReason ?? thread.subtitle, I18n);
   const trimmedSubtitle = subtitleText.trim();
   const collisions = thread.collisions ?? [];
   const firstCollision = collisions.length > 0 ? collisions[0] : undefined;
@@ -155,8 +159,8 @@ function renderThreadRow(
   const hasGitLine = Boolean(prLabel || thread.branch);
   const collisionHelp = firstCollision
     ? collisions.length === 1
-      ? `Colisión en ${firstCollision.filePath} con ${firstCollision.otherThreadTitle}`
-      : `${collisions.length} colisiones (${firstCollision.filePath} con ${firstCollision.otherThreadTitle})`
+      ? t(I18n, "list.collisionOne", { path: firstCollision.filePath, thread: firstCollision.otherThreadTitle })
+      : t(I18n, "list.collisionMany", { count: collisions.length, path: firstCollision.filePath, thread: firstCollision.otherThreadTitle })
     : "";
   const isResolved = thread.status === "resolved";
   const isWorking = thread.status === "working";
@@ -172,8 +176,8 @@ function renderThreadRow(
           icon: "refresh",
           size: "small",
           variant: "ghost",
-          label: `Reabrir ${thread.title}`,
-          help: reopenBusy ? "Reabriendo..." : "Reabrir hilo",
+          label: t(I18n, "list.reopen", { title: thread.title }),
+          help: reopenBusy ? t(I18n, "list.reopening") : t(I18n, "list.reopenThread"),
           disabled: reopenBusy,
           onPress: view.Handler(() => {
             callbacks?.onReopenThread?.(thread.id, sessionId);
@@ -187,8 +191,8 @@ function renderThreadRow(
             icon: "stop",
             size: "small",
             variant: "ghost",
-            label: `Parar ${thread.title}`,
-            help: stopBusy ? "Parando..." : "Parar hilo",
+            label: t(I18n, "list.stop", { title: thread.title }),
+            help: stopBusy ? t(I18n, "list.stopping") : t(I18n, "list.stopThread"),
             disabled: stopBusy,
             onPress: view.Handler(() => {
               callbacks?.onStopThread?.(thread.id, sessionId);
@@ -202,8 +206,8 @@ function renderThreadRow(
               icon: "check",
               size: "small",
               variant: "ghost",
-              label: `Resolver ${thread.title}`,
-              help: resolveBusy ? "Resolviendo..." : "Marcar como resuelto",
+              label: t(I18n, "list.resolve", { title: thread.title }),
+              help: resolveBusy ? t(I18n, "list.resolving") : t(I18n, "list.resolveThread"),
               disabled: resolveBusy,
               onPress: view.Handler(() => {
                 callbacks?.onResolveThread?.(thread.id, sessionId);
@@ -216,7 +220,7 @@ function renderThreadRow(
     const compactHelpParts: string[] = [];
     if (collisionHelp) compactHelpParts.push(collisionHelp);
     if (isRateLimited && thread.rateLimitedUntil) {
-      compactHelpParts.push(`Cuota limitada (${formatCountdown(thread.rateLimitedUntil)})`);
+      compactHelpParts.push(t(I18n, "list.quotaLimited", { countdown: formatCountdown(thread.rateLimitedUntil, I18n) }));
     }
     if (trimmedSubtitle) compactHelpParts.push(trimmedSubtitle);
     const compactHelp = compactHelpParts.join(" · ");
@@ -253,7 +257,7 @@ function renderThreadRow(
             ui.row({ align: "center", gap: 5, shrink: false }, [
               ...(quickActionButton ? [quickActionButton] : []),
               ...(prLabel ? [renderCompactPrBadge(prLabel, thread.prInfo)] : []),
-              ui.text(formatRelativeTime(thread.updatedAt), {
+              ui.text(formatRelativeTime(thread.updatedAt, I18n), {
                 size: 11,
                 color: "text-weaker",
                 tabular: true,
@@ -315,11 +319,11 @@ function renderThreadRow(
                     ui.icon("warning", {
                       size: 11,
                       tone: "danger",
-                      help: collisionHelp || "Colisión de archivos",
+                      help: collisionHelp || t(I18n, "list.collisionFiles"),
                     }),
                   ]
                 : []),
-              ui.text(formatRelativeTime(thread.updatedAt), {
+              ui.text(formatRelativeTime(thread.updatedAt, I18n), {
                 size: 11,
                 color: "text-weaker",
                 tabular: true,
@@ -349,7 +353,7 @@ function renderThreadRow(
                   ui.row({ align: "center", gap: 4 }, [
                     ui.icon("clock", { size: 10, tone: "warning", shrink: false }),
                     ui.text(
-                      `Esperando reset de cuota... (${formatCountdown(thread.rateLimitedUntil)})`,
+                      t(I18n, "list.waitingQuotaReset", { countdown: formatCountdown(thread.rateLimitedUntil, I18n) }),
                       {
                         size: 10,
                         color: "status-warning",
@@ -375,7 +379,7 @@ function renderThreadRow(
                             mono: true,
                             noWrap: true,
                           }),
-                          ...renderPrListIndicator(thread.prInfo),
+                          ...renderPrListIndicator(thread.prInfo, I18n),
                         ]
                       : []),
                     ...(prLabel && thread.branch
@@ -423,8 +427,8 @@ export function renderThreadsList(
   filterText: string,
   sessionId: string,
   callbacks?: ThreadViewActions,
-): UiNode[] {
-  const { Menu } = app.services;
+ ): UiNode[] {
+  const { Menu, I18n } = app.services;
   const cleaningMode = app.getCleaningMode();
   const density: ListDensity =
     callbacks?.getListDensity?.() ?? app.getListDensity?.() ?? "comfortable";
@@ -467,6 +471,7 @@ export function renderThreadsList(
       t.subtitle.toLowerCase().includes(query) ||
       (t.goal ?? "").toLowerCase().includes(query) ||
       (t.waitingReason ?? "").toLowerCase().includes(query) ||
+      displaySubtitle(t.waitingReason ?? t.subtitle, I18n).toLowerCase().includes(query) ||
       (t.branch ?? "").toLowerCase().includes(query) ||
       prStr.includes(query)
     );
@@ -506,11 +511,11 @@ export function renderThreadsList(
                     borderWidth: 1,
                     hover: "surface-hover",
                     cursor: "pointer",
-                    help: "Quitar filtro activo",
+                    help: t(I18n, "list.removeActiveFilter"),
                     onPress: view.Handler(() => setFilterMode("all")),
                   },
                   [
-                    ui.text(filterModeLabel(activeFilter), {
+                    ui.text(filterModeLabel(activeFilter, I18n), {
                       size: 10,
                       weight: "medium",
                       color: "text-strong",
@@ -523,7 +528,7 @@ export function renderThreadsList(
             : []),
           ...(activeSort !== "recent"
             ? [
-                ui.text(`Orden: ${sortModeLabel(activeSort)}`, {
+                ui.text(t(I18n, "list.orderBy", { mode: sortModeLabel(activeSort, I18n) }), {
                   size: 10,
                   color: "text-weaker",
                   noWrap: true,
@@ -536,37 +541,37 @@ export function renderThreadsList(
           icon: "sliders",
           size: "small",
           variant: activeFilter !== "all" || activeSort !== "recent" ? "neutral" : "ghost",
-          label: "Filtrar y ordenar hilos",
-          help: "Filtrar y ordenar hilos",
+          label: t(I18n, "list.filterSortThreads"),
+          help: t(I18n, "list.filterSortThreads"),
           menuTrigger: true,
           onPress: view.Handler(async () => {
             const picked = await Menu.OpenAsync({
               anchorKey: filterMenuAnchorKey,
               side: "bottom",
               align: "end",
-              label: "Filtrar y ordenar",
+              label: t(I18n, "list.filterSort"),
               items: [
-                { id: "filter:all", title: "Todos", checked: activeFilter === "all" },
+                { id: "filter:all", title: t(I18n, "filter.all"), checked: activeFilter === "all" },
                 {
                   id: "filter:waiting",
-                  title: "Esperando",
+                  title: t(I18n, "filter.waiting"),
                   checked: activeFilter === "waiting",
                 },
                 {
                   id: "filter:working",
-                  title: "Trabajando",
+                  title: t(I18n, "filter.working"),
                   checked: activeFilter === "working",
                 },
-                { id: "filter:pr", title: "Con PR", checked: activeFilter === "pr" },
+                { id: "filter:pr", title: t(I18n, "filter.pr"), checked: activeFilter === "pr" },
                 {
                   id: "filter:collisions",
-                  title: "Colisiones",
+                  title: t(I18n, "filter.collisions"),
                   checked: activeFilter === "collisions",
                 },
                 { kind: "separator" },
-                { id: "sort:recent", title: "Recientes", checked: activeSort === "recent" },
-                { id: "sort:priority", title: "Prioridad", checked: activeSort === "priority" },
-                { id: "sort:oldest", title: "Más antiguos", checked: activeSort === "oldest" },
+                { id: "sort:recent", title: t(I18n, "sort.recent"), checked: activeSort === "recent" },
+                { id: "sort:priority", title: t(I18n, "sort.priority"), checked: activeSort === "priority" },
+                { id: "sort:oldest", title: t(I18n, "sort.oldest"), checked: activeSort === "oldest" },
               ],
             });
             if (picked === "filter:all") setFilterMode("all");
@@ -594,7 +599,7 @@ export function renderThreadsList(
 
   let activeThreadCount = 0;
 
-  for (const group of GROUP_ORDER) {
+  for (const group of groupSpecs(I18n)) {
     if (group.status === "resolved") continue;
     const items = sortThreads(
       filteredThreads.filter((t) => t.status === group.status),
@@ -614,11 +619,11 @@ export function renderThreadsList(
 
     const groupAction = isIdleGroup
       ? ui.button({
-          text: cleaningMode === "idle" ? "Limpiando..." : "Limpiar inactivos",
+          text: cleaningMode === "idle" ? t(I18n, "list.cleaning") : t(I18n, "panels.cleanupIdlePlain"),
           size: "small",
           variant: "ghost-muted",
           disabled: cleaningMode !== null,
-          help: "Archivar los hilos sin actividad como resueltos",
+          help: t(I18n, "list.cleanupHelp"),
           onPress: view.Handler(() => app.handleCleanupIdle(snap.project.id, sessionId)),
         })
       : null;
@@ -663,7 +668,7 @@ export function renderThreadsList(
                 ? [
                     ui.box({ pl: 20, pt: 2 }, [
                       ui.button({
-                        text: `Mostrar ${hiddenInGroup} más`,
+                        text: t(I18n, "list.showMore", { count: hiddenInGroup }),
                         size: "small",
                         variant: "ghost-muted",
                         onPress: view.Handler(() => {
@@ -689,17 +694,17 @@ export function renderThreadsList(
     if (hasAnyFilter) {
       const hiddenCount = snap.threads.length;
       const emptyTitle = query
-        ? `Sin hilos que coincidan con "${filterText.trim()}"`
-        : `Sin hilos con el filtro "${filterModeLabel(activeFilter)}"`;
+        ? t(I18n, "list.noMatchQuery", { query: filterText.trim() })
+        : t(I18n, "list.noMatchFilter", { filter: filterModeLabel(activeFilter, I18n) });
       nodes.push(
         renderEmptyState({
           icon: query ? "magnifying-glass" : "sliders",
           title: emptyTitle,
           body:
             hiddenCount > 0
-              ? `Hay ${hiddenCount} ${hiddenCount === 1 ? "hilo oculto" : "hilos ocultos"} por el filtro actual.`
-              : "Prueba con otro criterio de búsqueda o filtro.",
-          actionLabel: query ? "Limpiar filtros" : "Quitar filtro",
+              ? t(I18n, "list.hiddenByFilter", { count: hiddenCount })
+              : t(I18n, "list.tryAnother"),
+          actionLabel: query ? t(I18n, "list.clearFilters") : t(I18n, "list.clearFilter"),
           actionIcon: "close",
           onAction: view.Handler(() => {
             if (activeFilter !== "all") setFilterMode("all");
@@ -720,9 +725,9 @@ export function renderThreadsList(
       nodes.push(
         renderEmptyState({
           icon: "branch",
-          title: "Todavía no hay hilos",
-          body: "Pídele al coordinador que delegue tareas en paralelo o lanza el primero manualmente.",
-          actionLabel: "Lanzar primer hilo",
+          title: t(I18n, "list.noThreadsYet"),
+          body: t(I18n, "list.noThreadsBody"),
+          actionLabel: t(I18n, "list.launchFirst"),
           actionIcon: "plus",
           onAction: view.Handler(() => app.openNewThreadDialog(snap.project.id)),
         }),
@@ -732,9 +737,9 @@ export function renderThreadsList(
     nodes.push(
       renderEmptyState({
         icon: "check",
-        title: "Todo al día",
-        body: "No hay hilos activos en este momento.",
-        actionLabel: "Nuevo hilo",
+        title: t(I18n, "list.allCaughtUp"),
+        body: t(I18n, "list.noActiveThreads"),
+        actionLabel: t(I18n, "list.newThread"),
         actionIcon: "plus",
         onAction: view.Handler(() => app.openNewThreadDialog(snap.project.id)),
       }),
@@ -770,7 +775,7 @@ export function renderThreadsList(
               }),
             },
             [
-              ui.text(`Resuelto · ${resolvedItems.length}`, {
+              ui.text(t(I18n, "list.resolvedHeader", { count: resolvedItems.length }), {
                 size: 11,
                 weight: "medium",
                 color: "text-weaker",
@@ -784,11 +789,11 @@ export function renderThreadsList(
           ...(isResolvedOpen
             ? [
                 ui.button({
-                  text: cleaningMode === "resolved" ? "Borrando..." : "Borrar resueltos",
+                  text: cleaningMode === "resolved" ? t(I18n, "list.deleting") : t(I18n, "panels.deleteResolvedPlain"),
                   size: "small",
                   variant: "ghost-muted",
                   disabled: cleaningMode !== null,
-                  help: "Eliminar permanentemente los hilos resueltos",
+                  help: t(I18n, "list.deleteResolvedHelp"),
                   onPress: view.Handler(() =>
                     app.handleDeleteResolved(snap.project.id, resolvedItems.length, sessionId),
                   ),
@@ -805,7 +810,7 @@ export function renderThreadsList(
                 ? [
                     ui.box({ pl: 20, pt: 2 }, [
                       ui.button({
-                        text: `Mostrar ${hiddenResolved} más`,
+                        text: t(I18n, "list.showMore", { count: hiddenResolved }),
                         size: "small",
                         variant: "ghost-muted",
                         onPress: view.Handler(() => {
@@ -826,17 +831,17 @@ export function renderThreadsList(
 }
 
 export function registerNewThreadDialog(ctx: WindowContext, app: ProjectsApp): void {
-  const { Dialog } = app.services;
+  const { Dialog, I18n } = app.services;
   const { newThreadTitleEditor, newThreadPromptEditor } = app.editors;
 
-  ctx.AddDialog({
+  addLocalized(I18n.Changed, () => ctx.AddDialog({
     id: "new-thread",
-    title: "Nuevo hilo",
+    title: t(I18n, "dialog.newThread"),
     size: "medium",
     render: (view) =>
       view.Memo(
         "new-thread-dialog",
-        `${app.changed.Version()}:${app.getNewThreadProjectId() ?? ""}:${app.getNewThreadTier()}:${app.getNewThreadIsolate()}:${app.isSpawningThread()}:${newThreadTitleEditor.Version()}:${newThreadPromptEditor.Version()}`,
+        `${app.changed.Version()}:${app.getNewThreadProjectId() ?? ""}:${app.getNewThreadTier()}:${app.getNewThreadIsolate()}:${app.isSpawningThread()}:${newThreadTitleEditor.Version()}:${newThreadPromptEditor.Version()}:${localeId(I18n)}`,
         () => {
           const projectId = app.getNewThreadProjectId();
           const snap = projectId ? app.snapshotsByProject.get(projectId) : undefined;
@@ -859,42 +864,42 @@ export function registerNewThreadDialog(ctx: WindowContext, app: ProjectsApp): v
 
           return ui.col({ w: "full" }, [
             ui.dialogHeader({
-              title: "Lanzar nuevo hilo",
+              title: t(I18n, "dialog.launchNewThread"),
               description: snap
-                ? `Proyecto: ${snap.project.name}`
-                : "Inicia un hilo paralelo en este proyecto.",
+                ? t(I18n, "dialog.projectLine", { name: snap.project.name })
+                : t(I18n, "dialog.startParallel"),
             }),
             ui.divider(),
             ui.col({ w: "full", pad: 16, gap: 12 }, [
               ui.col({ w: "full", gap: 4 }, [
-                ui.text("Título del hilo", LABEL_FIELD),
+                ui.text(t(I18n, "dialog.threadTitle"), LABEL_FIELD),
                 ui.field({
                   key: "new-thread-title",
                   editor: newThreadTitleEditor,
-                  placeholder: "Ej. Refactorizar módulo de autenticación",
+                  placeholder: t(I18n, "dialog.threadTitleExample"),
                 }),
               ]),
               ui.col({ w: "full", gap: 4 }, [
-                ui.text("Prompt / instrucciones", LABEL_FIELD),
+                ui.text(t(I18n, "dialog.promptInstructions"), LABEL_FIELD),
                 ui.field({
                   key: "new-thread-prompt",
                   editor: newThreadPromptEditor,
-                  placeholder: "Describe el objetivo concreto, archivos y criterios de verificación...",
+                  placeholder: t(I18n, "dialog.promptPlaceholder"),
                   multiline: true,
                   minH: 88,
                   maxH: 180,
                 }),
               ]),
               ui.col({ w: "full", gap: 4 }, [
-                ui.text("Tier de modelo", LABEL_FIELD),
+                ui.text(t(I18n, "dialog.modelTier"), LABEL_FIELD),
                 ui.select({
                   key: "new-thread-tier",
                   w: "full",
                   value: tier,
                   options: [
-                    { value: "fast", label: "Fast — rápido y económico" },
-                    { value: "standard", label: "Standard — equilibrado" },
-                    { value: "heavy", label: "Heavy — razonamiento profundo" },
+                    { value: "fast", label: t(I18n, "dialog.tierFast") },
+                    { value: "standard", label: t(I18n, "dialog.tierStandard") },
+                    { value: "heavy", label: t(I18n, "dialog.tierHeavy") },
                   ],
                   onChange: view.Handler((ev) => {
                     if (isModelTier(ev.value)) {
@@ -904,7 +909,7 @@ export function registerNewThreadDialog(ctx: WindowContext, app: ProjectsApp): v
                 }),
                 ...(tierHintModel
                   ? [
-                      ui.text(`Modelo configurado: ${tierHintModel}`, {
+                      ui.text(t(I18n, "dialog.configuredModel", { model: tierHintModel }), {
                         size: 11,
                         color: "text-weaker",
                         mono: true,
@@ -914,9 +919,8 @@ export function registerNewThreadDialog(ctx: WindowContext, app: ProjectsApp): v
               ]),
               ui.checkbox({
                 key: "new-thread-isolate",
-                text: "Worktree aislado (isolate)",
-                description:
-                  "Crea una rama y worktree Git propio para editar código en paralelo sin conflictos.",
+                text: t(I18n, "dialog.isolatedWorktree"),
+                description: t(I18n, "dialog.isolatedWorktreeDesc"),
                 checked: isolate,
                 onChange: view.Handler((ev) => {
                   app.setNewThreadIsolate(Boolean(ev.checked));
@@ -926,12 +930,12 @@ export function registerNewThreadDialog(ctx: WindowContext, app: ProjectsApp): v
             ui.divider(),
             ui.row({ w: "full", px: 16, py: 12, justify: "end", gap: 8 }, [
               ui.button({
-                text: "Cancelar",
+                text: t(I18n, "common.cancel"),
                 variant: "ghost",
                 onPress: view.Handler(() => Dialog.Close()),
               }),
               ui.button({
-                text: spawning ? "Lanzando..." : "Lanzar hilo",
+                text: spawning ? t(I18n, "dialog.launching") : t(I18n, "dialog.launchThread"),
                 icon: "plus",
                 variant: "primary",
                 disabled: !canSubmit,
@@ -942,5 +946,5 @@ export function registerNewThreadDialog(ctx: WindowContext, app: ProjectsApp): v
           ]);
         },
       ),
-  });
+  }));
 }

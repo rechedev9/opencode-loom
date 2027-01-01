@@ -20,6 +20,7 @@ import {
   readSavedVerifyCommand,
 } from "./settings-verify-state";
 import { renderProjectAppearancePicker } from "./sidebar";
+import { t, localeId, addLocalized } from "./i18n.ts";
 import type {
   ProjectNotificationSetting,
   ProjectSettingFieldPatch,
@@ -51,7 +52,7 @@ export function registerProjectSettingsDialog(
   app: ProjectsApp,
   options?: ProjectSettingsOptions,
 ): void {
-  const { Dialog, Models, Server } = app.services;
+  const { Dialog, Models, Server, I18n } = app.services;
   const maxConcurrentEditor = options?.maxConcurrentEditor;
   const verifyCommandEditor = options?.verifyCommandEditor;
   const getAutoFixCi = options?.getAutoFixCi;
@@ -83,9 +84,9 @@ export function registerProjectSettingsDialog(
     memoryContentEditor,
   } = app.editors;
 
-  ctx.AddDialog({
+  addLocalized(I18n.Changed, () => ctx.AddDialog({
     id: "project-settings",
-    title: "Ajustes del proyecto",
+    title: t(I18n, "settings.title"),
     size: "large",
     render: (view) => {
       const settingsProjectId = app.getSettingsProjectId();
@@ -109,18 +110,18 @@ export function registerProjectSettingsDialog(
 
       return view.Memo(
         "project-settings-dialog",
-        `${modelChoices.version}:${app.changed.Version()}:${settingsProjectId ?? ""}:${app.isSavingSettings()}:${app.isAddingMemory()}:${app.getMemoryBusyKey() ?? ""}:${app.getSettingsPinned()}:${app.getSettingsPaused()}:${app.getSettingsCrossProject()}:${app.getSettingsExternalAccess()}:${settingsThreadStartMode}:${autoFixCi}:${autoEscalateTier}:${autoContinueAfterLimit}:${notifications}:${settingsIcon}:${settingsColor}:${usageKey}:${settingsNameEditor.Version()}:${settingsGoalEditor.Version()}:${settingsInstructionsEditor.Version()}:${settingsCoordinatorModelEditor.Version()}:${settingsThreadModelEditor.Version()}:${settingsTierFastEditor.Version()}:${settingsTierStandardEditor.Version()}:${settingsTierHeavyEditor.Version()}:${maxConcurrentVer}:${verifyCommandVer}:${memoryKeyEditor.Version()}:${memoryContentEditor.Version()}`,
+        `${modelChoices.version}:${app.changed.Version()}:${settingsProjectId ?? ""}:${app.isSavingSettings()}:${app.isAddingMemory()}:${app.getMemoryBusyKey() ?? ""}:${app.getSettingsPinned()}:${app.getSettingsPaused()}:${app.getSettingsCrossProject()}:${app.getSettingsExternalAccess()}:${settingsThreadStartMode}:${autoFixCi}:${autoEscalateTier}:${autoContinueAfterLimit}:${notifications}:${settingsIcon}:${settingsColor}:${usageKey}:${settingsNameEditor.Version()}:${settingsGoalEditor.Version()}:${settingsInstructionsEditor.Version()}:${settingsCoordinatorModelEditor.Version()}:${settingsThreadModelEditor.Version()}:${settingsTierFastEditor.Version()}:${settingsTierStandardEditor.Version()}:${settingsTierHeavyEditor.Version()}:${maxConcurrentVer}:${verifyCommandVer}:${memoryKeyEditor.Version()}:${memoryContentEditor.Version()}:${localeId(I18n)}`,
         () => {
           const snap = settingsProjectId
             ? app.snapshotsByProject.get(settingsProjectId)
             : undefined;
           if (!snap) {
             return ui.col({ w: "full", pad: 16, gap: 10 }, [
-              ui.dialogHeader({ title: "Ajustes del proyecto" }),
-              ui.text("No se encontró el proyecto activo.", TEXT_HINT),
+              ui.dialogHeader({ title: t(I18n, "settings.title") }),
+              ui.text(t(I18n, "settings.noActiveProject"), TEXT_HINT),
               ui.row({ w: "full", justify: "end" }, [
                 ui.button({
-                  text: "Cerrar",
+                  text: t(I18n, "settings.close"),
                   variant: "ghost",
                   onPress: view.Handler(() => Dialog.Close()),
                 }),
@@ -187,9 +188,9 @@ export function registerProjectSettingsDialog(
             // Fixed header
             ui.col({ w: "full", shrink: false }, [
               ui.dialogHeader({
-                title: "Ajustes del proyecto",
+                title: t(I18n, "settings.title"),
                 description: snap.project.directory,
-                ...(snap.project.paused ? { badge: "Pausado" } : {}),
+                ...(snap.project.paused ? { badge: t(I18n, "settings.paused") } : {}),
               }),
               ui.divider(),
             ]),
@@ -209,13 +210,13 @@ export function registerProjectSettingsDialog(
               [
                 // General fields
                 ui.col({ w: "full", gap: 10 }, [
-                  ui.text("General", LABEL_MUTED),
+                  ui.text(t(I18n, "settings.general"), LABEL_MUTED),
                   ui.col({ w: "full", gap: 4 }, [
-                    ui.text("Nombre", LABEL_FIELD),
+                    ui.text(t(I18n, "settings.name"), LABEL_FIELD),
                     ui.field({
                       key: "settings-name",
                       editor: settingsNameEditor,
-                      placeholder: "Nombre del proyecto",
+                      placeholder: t(I18n, "settings.namePlaceholder"),
                     }),
                   ]),
                   ...(getProjectIcon && getProjectColor
@@ -228,31 +229,33 @@ export function registerProjectSettingsDialog(
                           onSelectIcon: (icon) => applyPatch({ icon }),
                           onSelectColor: (color) =>
                             applyPatch({ color: settingsColor === color ? "" : color }),
-                        }),
+                        },
+                        I18n,
+                        ),
                       ]
                     : []),
                   ui.col({ w: "full", gap: 4 }, [
-                    ui.text("Objetivo", LABEL_FIELD),
+                    ui.text(t(I18n, "settings.goal"), LABEL_FIELD),
                     ui.field({
                       key: "settings-goal",
                       editor: settingsGoalEditor,
-                      placeholder: "Objetivo principal del proyecto",
+                      placeholder: t(I18n, "settings.goalPlaceholder"),
                     }),
                   ]),
                   ui.col({ w: "full", gap: 4 }, [
-                    ui.text("Instrucciones permanentes", LABEL_FIELD),
+                    ui.text(t(I18n, "settings.permanentInstructions"), LABEL_FIELD),
                     ui.field({
                       key: "settings-instructions",
                       editor: settingsInstructionsEditor,
-                      placeholder: "Convenciones, tests, política de worktrees...",
+                      placeholder: t(I18n, "settings.instructionsPlaceholder"),
                       multiline: true,
                       minH: 76,
                       maxH: 150,
                     }),
                     ui.text(
                       instructionsOverLimit
-                        ? `${formatInstructionsCounter(instructionsText)} · supera el máximo`
-                        : formatInstructionsCounter(instructionsText),
+                        ? `${formatInstructionsCounter(instructionsText, I18n)}${t(I18n, "settings.instructionsOverSuffix")}`
+                        : formatInstructionsCounter(instructionsText, I18n),
                       {
                         size: 11,
                         color: instructionsOverLimit ? "status-danger" : "text-weaker",
@@ -262,9 +265,9 @@ export function registerProjectSettingsDialog(
                   ]),
                   ui.checkbox({
                     key: "settings-external-access",
-                    text: "Permitir acceso desde otros proyectos",
+                    text: t(I18n, "settings.externalAccess"),
                     description:
-                      "Autoriza a coordinadores de otros proyectos a leer este proyecto y gestionar sus hilos. Si está desactivado, cada solicitud te pedirá aprobación.",
+                      t(I18n, "settings.externalAccessDesc"),
                     checked: settingsExternalAccess,
                     onChange: view.Handler((ev) => {
                       applyPatch({ allowExternalAccess: Boolean(ev.checked) });
@@ -289,13 +292,15 @@ export function registerProjectSettingsDialog(
                               }
                             });
                           },
-                        }),
+                        },
+                        I18n,
+                        ),
                       ]
                     : []),
                   ...(getThreadStartMode
                     ? [
                         ui.col({ w: "full", gap: 4 }, [
-                          ui.text("Inicio de hilos", LABEL_FIELD),
+                          ui.text(t(I18n, "settings.threadStart"), LABEL_FIELD),
                           ui.select({
                             key: "settings-thread-start-mode",
                             w: "full",
@@ -303,11 +308,11 @@ export function registerProjectSettingsDialog(
                             options: [
                               {
                                 value: "auto",
-                                label: "Automático — el coordinador lanza hilos directamente",
+                                label: t(I18n, "settings.startAuto"),
                               },
                               {
                                 value: "propose",
-                                label: "Proponer — el coordinador sugiere hilos para aprobarlos",
+                                label: t(I18n, "settings.startPropose"),
                               },
                             ],
                             onChange: view.Handler((ev) => {
@@ -317,7 +322,7 @@ export function registerProjectSettingsDialog(
                             }),
                           }),
                           ui.text(
-                            "En modo «Proponer», el coordinador usa hilos sugeridos y tú los apruebas o descartas desde el panel.",
+                            t(I18n, "settings.startModeHint"),
                             TEXT_FAINT,
                           ),
                         ]),
@@ -329,16 +334,16 @@ export function registerProjectSettingsDialog(
 
                 // Default models
                 ui.col({ w: "full", gap: 10 }, [
-                  ui.text("Modelos por defecto", LABEL_MUTED),
+                  ui.text(t(I18n, "settings.defaultModels"), LABEL_MUTED),
                   renderModelField(view, app, modelChoices, {
                     key: "settings-coord-model",
-                    label: "Modelo del Coordinador",
+                    label: t(I18n, "settings.coordModel"),
                     editor: settingsCoordinatorModelEditor,
                     placeholder: "google-ai-plan/gemini-4-neon#high",
                   }),
                   renderModelField(view, app, modelChoices, {
                     key: "settings-thread-model",
-                    label: "Modelo de los Hilos",
+                    label: t(I18n, "settings.threadModel"),
                     editor: settingsThreadModelEditor,
                     placeholder: "opencode/deepseek-v4.1-flash-free#high",
                   }),
@@ -349,24 +354,24 @@ export function registerProjectSettingsDialog(
                 // Model tiers
                 ui.col({ w: "full", gap: 10 }, [
                   ui.row({ w: "full", align: "center", justify: "between" }, [
-                    ui.text("Tiers de modelo", LABEL_MUTED),
-                    ui.text("fast · standard · heavy", TEXT_FAINT),
+                    ui.text(t(I18n, "settings.modelTiers"), LABEL_MUTED),
+                    ui.text(t(I18n, "settings.tiersHint"), TEXT_FAINT),
                   ]),
                   renderModelField(view, app, modelChoices, {
                     key: "settings-tier-fast",
-                    label: "Fast (rápido)",
+                    label: t(I18n, "settings.tierFast"),
                     editor: settingsTierFastEditor,
                     placeholder: "Ej. google-ai-plan/gemini-4-flash",
                   }),
                   renderModelField(view, app, modelChoices, {
                     key: "settings-tier-standard",
-                    label: "Standard (equilibrado)",
+                    label: t(I18n, "settings.tierStandard"),
                     editor: settingsTierStandardEditor,
                     placeholder: "Ej. google-ai-plan/gemini-helium",
                   }),
                   renderModelField(view, app, modelChoices, {
                     key: "settings-tier-heavy",
-                    label: "Heavy (potente)",
+                    label: t(I18n, "settings.tierHeavy"),
                     editor: settingsTierHeavyEditor,
                     placeholder: "Ej. google-ai-plan/gemini-4-neon#high",
                   }),
@@ -375,12 +380,12 @@ export function registerProjectSettingsDialog(
                 ui.divider(),
 
                 // Behavior toggles: Pinned, Paused & Cross-project messaging
-                ui.settingsList({ title: "Comportamiento" }, [
+                ui.settingsList({ title: t(I18n, "settings.behavior") }, [
                   ui.settingsRow(
                     {
                       id: "project-pinned",
-                      title: "Fijar proyecto",
-                      description: "Mantiene el proyecto destacado en la barra lateral.",
+                      title: t(I18n, "settings.pinProject"),
+                      description: t(I18n, "settings.pinProjectDesc"),
                     },
                     ui.switch({
                       checked: settingsPinned,
@@ -392,9 +397,9 @@ export function registerProjectSettingsDialog(
                   ui.settingsRow(
                     {
                       id: "project-paused",
-                      title: settingsPaused ? "Coordinador pausado" : "Pausar coordinador",
+                      title: settingsPaused ? t(I18n, "settings.coordPaused") : t(I18n, "settings.pauseCoordinator"),
                       description:
-                        "Se guarda al instante. Cuando está pausado, los reportes de los hilos no reactivan al coordinador automáticamente.",
+                        t(I18n, "settings.pauseDesc"),
                     },
                     ui.switch({
                       checked: settingsPaused,
@@ -406,9 +411,9 @@ export function registerProjectSettingsDialog(
                   ui.settingsRow(
                     {
                       id: "project-cross-messaging",
-                      title: "Permitir mensajes entre proyectos",
+                      title: t(I18n, "settings.crossMessaging"),
                       description:
-                        "Se guarda al instante. Autoriza al coordinador e hilos a comunicarse con otros proyectos conectados.",
+                        t(I18n, "settings.crossMessagingDesc"),
                     },
                     ui.switch({
                       checked: settingsCrossProject,
@@ -422,9 +427,9 @@ export function registerProjectSettingsDialog(
                         ui.settingsRow(
                           {
                             id: "project-auto-fix-ci",
-                            title: "Auto-fix CI fallido en PRs",
+                            title: t(I18n, "settings.autoFixCi"),
                             description:
-                              "Se guarda al instante. Reenvía automáticamente los errores de CI al hilo cuando falla la comprobación de un PR.",
+                              t(I18n, "settings.autoFixCiDesc"),
                           },
                           ui.switch({
                             checked: autoFixCi,
@@ -440,9 +445,9 @@ export function registerProjectSettingsDialog(
                         ui.settingsRow(
                           {
                             id: "project-auto-escalate-tier",
-                            title: "Auto-escalar tier si un hilo falla",
+                            title: t(I18n, "settings.autoEscalate"),
                             description:
-                              "Se guarda al instante. Escala automáticamente el modelo del hilo (fast → standard → heavy) ante fallos repetidos.",
+                              t(I18n, "settings.autoEscalateDesc"),
                           },
                           ui.switch({
                             checked: autoEscalateTier,
@@ -458,9 +463,9 @@ export function registerProjectSettingsDialog(
                         ui.settingsRow(
                           {
                             id: "project-auto-continue-limit",
-                            title: "Continuar automáticamente cuando se resetee el límite de uso",
+                            title: t(I18n, "settings.autoContinue"),
                             description:
-                              "Se guarda al instante. Si está activo, los hilos esperan al reset del límite y se reanudan solos. Si se desactiva, quedan esperando tu mensaje.",
+                              t(I18n, "settings.autoContinueDesc"),
                           },
                           ui.switch({
                             checked: autoContinueAfterLimit,
@@ -476,25 +481,25 @@ export function registerProjectSettingsDialog(
                         ui.settingsRow(
                           {
                             id: "project-notifications",
-                            title: "Notificaciones",
+                            title: t(I18n, "settings.notifications"),
                             description:
-                              "Se guarda al instante. Avisos de escritorio y punto rojo del panel: importantes (el Coordinador publica, un hilo falla o necesita tu respuesta), todas (incluye cada turno terminado) o desactivadas.",
+                              t(I18n, "settings.notificationsDesc"),
                           },
                           ui.row({ align: "center", gap: 4, shrink: false }, [
                             ui.button({
-                              text: "Todas",
+                              text: t(I18n, "settings.notifAll"),
                               size: "small",
                               variant: notifications === "all" ? "primary" : "outline",
                               onPress: view.Handler(() => applyPatch({ notifications: "all" })),
                             }),
                             ui.button({
-                              text: "Importantes",
+                              text: t(I18n, "settings.notifImportant"),
                               size: "small",
                               variant: notifications === "important" ? "primary" : "outline",
                               onPress: view.Handler(() => applyPatch({ notifications: "important" })),
                             }),
                             ui.button({
-                              text: "Desactivadas",
+                              text: t(I18n, "settings.notifOff"),
                               size: "small",
                               variant: notifications === "off" ? "primary" : "outline",
                               onPress: view.Handler(() => applyPatch({ notifications: "off" })),
@@ -507,15 +512,15 @@ export function registerProjectSettingsDialog(
                 ...(verifyCommandEditor
                   ? [
                       ui.col({ w: "full", gap: 4 }, [
-                        ui.text("Comando de verificación (verifyCommand)", LABEL_FIELD),
+                        ui.text(t(I18n, "settings.verifyCommandLabel"), LABEL_FIELD),
                         ui.field({
                           key: "settings-verify-command",
                           editor: verifyCommandEditor,
-                          placeholder: "Ej. pnpm run check",
+                          placeholder: t(I18n, "settings.verifyCommandPlaceholder"),
                           mono: true,
                         }),
                         ui.text(
-                          "Comando que los hilos ejecutarán para validar cambios antes de marcar la tarea como lista.",
+                          t(I18n, "settings.verifyCommandHint"),
                           TEXT_FAINT,
                         ),
                         ...(verifyCommandPending
@@ -540,7 +545,9 @@ export function registerProjectSettingsDialog(
                                     }
                                   });
                                 },
-                              }),
+                              },
+                              I18n,
+                              ),
                             ]
                           : []),
                       ]),
@@ -549,7 +556,7 @@ export function registerProjectSettingsDialog(
                 ...(maxConcurrentEditor
                   ? [
                       ui.col({ w: "full", gap: 4 }, [
-                        ui.text("Máx. hilos simultáneos (0 = sin límite)", LABEL_FIELD),
+                        ui.text(t(I18n, "settings.maxConcurrentLabel"), LABEL_FIELD),
                         ui.field({
                           key: "settings-max-concurrent-threads",
                           editor: maxConcurrentEditor,
@@ -557,7 +564,7 @@ export function registerProjectSettingsDialog(
                           mono: true,
                         }),
                         ui.text(
-                          "Si se supera este límite, los nuevos hilos quedarán en cola hasta que se libere hueco.",
+                          t(I18n, "settings.maxConcurrentHint"),
                           TEXT_FAINT,
                         ),
                       ]),
@@ -569,13 +576,13 @@ export function registerProjectSettingsDialog(
                 // Usage and cost section
                 ui.col({ w: "full", gap: 8 }, [
                   ui.row({ w: "full", align: "center", justify: "between" }, [
-                    ui.text("Uso y coste", LABEL_MUTED),
+                    ui.text(t(I18n, "settings.usage"), LABEL_MUTED),
                     ui.iconButton({
                       icon: "refresh",
                       size: "small",
                       variant: "ghost",
-                      label: "Actualizar uso y coste",
-                      help: "Actualizar estadísticas de uso",
+                      label: t(I18n, "settings.refreshUsage"),
+                      help: t(I18n, "settings.refreshUsageHelp"),
                       disabled: Boolean(usageState?.loading),
                       onPress: view.Handler(() => app.loadProjectUsage(snap.project.id, true)),
                     }),
@@ -584,7 +591,7 @@ export function registerProjectSettingsDialog(
                     ? [
                         ui.row({ w: "full", align: "center", gap: 8, py: 4 }, [
                           ui.loader({ size: 12 }),
-                          ui.text("Calculando uso y coste...", TEXT_HINT),
+                          ui.text(t(I18n, "settings.calculatingUsage"), TEXT_HINT),
                         ]),
                       ]
                     : usageState?.error
@@ -608,8 +615,8 @@ export function registerProjectSettingsDialog(
                               [
                                 ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
                                   ui.col({ gap: 1 }, [
-                                    ui.text("Tokens totales", TEXT_FAINT),
-                                    ui.text(formatTokens(usageState.usage.totalTokens), {
+                                    ui.text(t(I18n, "settings.totalTokens"), TEXT_FAINT),
+                                    ui.text(formatTokens(usageState.usage.totalTokens, I18n), {
                                       size: 14,
                                       weight: "semibold",
                                       color: "text-strong",
@@ -617,8 +624,8 @@ export function registerProjectSettingsDialog(
                                     }),
                                   ]),
                                   ui.col({ align: "end", gap: 1 }, [
-                                    ui.text("Coste total", TEXT_FAINT),
-                                    ui.text(formatCost(usageState.usage.totalCost), {
+                                    ui.text(t(I18n, "settings.totalCost"), TEXT_FAINT),
+                                    ui.text(formatCost(usageState.usage.totalCost, I18n), {
                                       size: 14,
                                       weight: "semibold",
                                       color: "text-strong",
@@ -627,12 +634,12 @@ export function registerProjectSettingsDialog(
                                   ]),
                                 ]),
                                 ui.row({ w: "full", align: "center", gap: 10, wrap: true }, [
-                                  ui.text(`Entrada: ${formatTokens(usageState.usage.inputTokens)}`, TEXT_FAINT),
-                                  ui.text(`Salida: ${formatTokens(usageState.usage.outputTokens)}`, TEXT_FAINT),
+                                  ui.text(t(I18n, "settings.inputLine", { value: formatTokens(usageState.usage.inputTokens, I18n) }), TEXT_FAINT),
+                                  ui.text(t(I18n, "settings.outputLine", { value: formatTokens(usageState.usage.outputTokens, I18n) }), TEXT_FAINT),
                                   ...(usageState.usage.reasoningTokens > 0
                                     ? [
                                         ui.text(
-                                          `Razonamiento: ${formatTokens(usageState.usage.reasoningTokens)}`,
+                                          t(I18n, "settings.reasoningLine", { value: formatTokens(usageState.usage.reasoningTokens, I18n) }),
                                           TEXT_FAINT,
                                         ),
                                       ]
@@ -640,7 +647,7 @@ export function registerProjectSettingsDialog(
                                   ...(usageState.usage.cacheReadTokens > 0
                                     ? [
                                         ui.text(
-                                          `Caché: ${formatTokens(usageState.usage.cacheReadTokens)}`,
+                                          t(I18n, "settings.cacheLine", { value: formatTokens(usageState.usage.cacheReadTokens, I18n) }),
                                           TEXT_FAINT,
                                         ),
                                       ]
@@ -663,7 +670,7 @@ export function registerProjectSettingsDialog(
                                       gap: 8,
                                     },
                                     [
-                                      ui.text("Coordinador", {
+                                      ui.text(t(I18n, "settings.coordinator"), {
                                         size: 11,
                                         weight: "medium",
                                         color: "text-strong",
@@ -671,7 +678,7 @@ export function registerProjectSettingsDialog(
                                       }),
                                       ui.row({ align: "center", gap: 8, shrink: false }, [
                                         ui.text(
-                                          `${formatTokens(usageState.usage.coordinatorTokens)} tok`,
+                                          t(I18n, "settings.tok", { value: formatTokens(usageState.usage.coordinatorTokens, I18n) }),
                                           {
                                             size: 11,
                                             color: "text-weaker",
@@ -679,7 +686,7 @@ export function registerProjectSettingsDialog(
                                             noWrap: true,
                                           },
                                         ),
-                                        ui.text(formatCost(usageState.usage.coordinatorCost), {
+                                        ui.text(formatCost(usageState.usage.coordinatorCost, I18n), {
                                           size: 11,
                                           weight: "medium",
                                           color: "text-strong",
@@ -694,7 +701,7 @@ export function registerProjectSettingsDialog(
                             ...(usageState.usage.threads.length > 0
                               ? [
                                   (() => {
-                                    const chartData = buildUsageChartData(usageState.usage, snap);
+                                    const chartData = buildUsageChartData(usageState.usage, snap, I18n);
                                     return ui.frame(
                                       {
                                         direction: "col",
@@ -709,7 +716,7 @@ export function registerProjectSettingsDialog(
                                       },
                                       [
                                         ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
-                                          ui.text("Tokens por hilo", TEXT_FAINT),
+                                          ui.text(t(I18n, "settings.tokensPerThread"), TEXT_FAINT),
                                           ...(chartData.tierSummary
                                             ? [ui.text(chartData.tierSummary, TEXT_FAINT)]
                                             : []),
@@ -717,12 +724,12 @@ export function registerProjectSettingsDialog(
                                         ui.chart({
                                           key: "settings-usage-chart",
                                           w: "full",
-                                          label: "Reparto de tokens por hilo",
+                                          label: t(I18n, "settings.tokensChartLabel"),
                                           kind: "bar",
                                           labels: chartData.labels,
                                           series: [
                                             {
-                                              name: "Tokens",
+                                              name: t(I18n, "settings.tokensSeries"),
                                               values: chartData.values,
                                               color: "accent",
                                             },
@@ -734,7 +741,7 @@ export function registerProjectSettingsDialog(
                                     );
                                   })(),
                                   ui.col({ w: "full", gap: 4 }, [
-                                    ui.text("Desglose por hilo", TEXT_FAINT),
+                                    ui.text(t(I18n, "settings.threadBreakdown"), TEXT_FAINT),
                                     ...usageState.usage.threads.map((entry) =>
                                       ui.row(
                                         {
@@ -759,13 +766,13 @@ export function registerProjectSettingsDialog(
                                             minW: 0,
                                           }),
                                           ui.row({ align: "center", gap: 8, shrink: false }, [
-                                            ui.text(`${formatTokens(entry.totalTokens)} tok`, {
+                                            ui.text(t(I18n, "settings.tok", { value: formatTokens(entry.totalTokens, I18n) }), {
                                               size: 11,
                                               color: "text-weaker",
                                               tabular: true,
                                               noWrap: true,
                                             }),
-                                            ui.text(formatCost(entry.cost), {
+                                            ui.text(formatCost(entry.cost, I18n), {
                                               size: 11,
                                               weight: "medium",
                                               color: "text-strong",
@@ -778,9 +785,9 @@ export function registerProjectSettingsDialog(
                                     ),
                                   ]),
                                 ]
-                              : [ui.text("Sin desglose por hilo disponible.", TEXT_FAINT)]),
+                              : [ui.text(t(I18n, "settings.noThreadBreakdown"), TEXT_FAINT)]),
                           ]
-                        : [ui.text("Sin datos de uso registrados todavía.", TEXT_FAINT)]),
+                        : [ui.text(t(I18n, "settings.noUsageData"), TEXT_FAINT)]),
                 ]),
 
                 ui.divider(),
@@ -789,15 +796,15 @@ export function registerProjectSettingsDialog(
                 ui.col({ w: "full", gap: 8 }, [
                   ui.row({ w: "full", align: "center", justify: "between" }, [
                     ui.text(
-                      `Memoria compartida (${snap.project.memory.length})`,
+                      t(I18n, "ctx.sharedMemory", { count: snap.project.memory.length }),
                       LABEL_MUTED,
                     ),
-                    ui.text("Se guarda al instante", TEXT_FAINT),
+                    ui.text(t(I18n, "settings.savesInstantly"), TEXT_FAINT),
                   ]),
                   ...(snap.project.memory.length === 0
                     ? [
                         ui.text(
-                          "Aún no hay entradas de memoria compartida en este proyecto.",
+                          t(I18n, "settings.noMemoryEntries"),
                           TEXT_HINT,
                         ),
                       ]
@@ -829,8 +836,8 @@ export function registerProjectSettingsDialog(
                                 icon: "trash",
                                 size: "small",
                                 variant: "ghost",
-                                label: `Borrar ${entry.key}`,
-                                help: "Borrar entrada de memoria",
+                                label: t(I18n, "ctx.deleteMemory", { key: entry.key }),
+                                help: t(I18n, "ctx.deleteMemoryEntry"),
                                 disabled: memoryBusyKey === entry.key,
                                 onPress: view.Handler(() =>
                                   app.handleDeleteMemory(snap.project.id, entry.key),
@@ -861,23 +868,23 @@ export function registerProjectSettingsDialog(
                       borderWidth: 1,
                     },
                     [
-                      ui.text("Añadir o actualizar entrada", LABEL_FIELD),
+                      ui.text(t(I18n, "settings.addOrUpdateEntry"), LABEL_FIELD),
                       ui.field({
                         key: "settings-mem-key",
                         editor: memoryKeyEditor,
-                        placeholder: "Clave (ej. worktree-policy)",
+                        placeholder: t(I18n, "settings.memKeyPlaceholder"),
                         mono: true,
                       }),
                       ui.field({
                         key: "settings-mem-content",
                         editor: memoryContentEditor,
-                        placeholder: "Regla, decisión o contexto compartido...",
+                        placeholder: t(I18n, "settings.memContentPlaceholder"),
                         multiline: true,
                         maxH: 88,
                       }),
                       ui.row({ w: "full", justify: "end" }, [
                         ui.button({
-                          text: addingMemory ? "Añadiendo..." : "Añadir memoria",
+                          text: addingMemory ? t(I18n, "settings.addingMemory") : t(I18n, "settings.addMemory"),
                           icon: "plus",
                           size: "small",
                           variant: "outline",
@@ -894,16 +901,16 @@ export function registerProjectSettingsDialog(
 
                 // Advanced actions
                 ui.col({ w: "full", gap: 8 }, [
-                  ui.text("Avanzado", LABEL_MUTED),
+                  ui.text(t(I18n, "settings.advanced"), LABEL_MUTED),
                   ui.settingsRow(
                     {
                       id: "project-restart-coordinator",
-                      title: "Reiniciar coordinador",
+                      title: t(I18n, "settings.restartCoordinator"),
                       description:
-                        "Crea una sesión nueva de Coordinador para este proyecto. Conserva los hilos, la memoria y los artefactos.",
+                        t(I18n, "settings.restartCoordinatorDesc"),
                     },
                     ui.button({
-                      text: "Reiniciar coordinador",
+                      text: t(I18n, "settings.restartCoordinator"),
                       icon: "refresh",
                       size: "small",
                       variant: "outline",
@@ -922,7 +929,7 @@ export function registerProjectSettingsDialog(
                   ...(hasUnsavedChanges
                     ? [
                         ui.icon("info", { size: 11, color: "status-warning", shrink: false }),
-                        ui.text("Cambios sin guardar", {
+                        ui.text(t(I18n, "settings.unsavedChanges"), {
                           size: 11,
                           color: "status-warning",
                           noWrap: true,
@@ -932,7 +939,7 @@ export function registerProjectSettingsDialog(
                 ]),
                 ui.row({ align: "center", gap: 8 }, [
                   ui.button({
-                    text: "Cancelar",
+                    text: t(I18n, "common.cancel"),
                     variant: "ghost",
                     onPress: view.Handler(() => {
                       if (!hasUnsavedChanges) {
@@ -941,10 +948,10 @@ export function registerProjectSettingsDialog(
                       }
                       task.spawn(async () => {
                         const confirmed = await Dialog.ConfirmAsync({
-                          title: "Cambios sin guardar",
-                          body: "Hay cambios en los ajustes que todavía no has guardado. Si cierras ahora se descartarán.",
-                          confirmLabel: "Descartar cambios",
-                          cancelLabel: "Seguir editando",
+                          title: t(I18n, "settings.discardChangesTitle"),
+                          body: t(I18n, "settings.discardChangesBody"),
+                          confirmLabel: t(I18n, "settings.discardChangesConfirm"),
+                          cancelLabel: t(I18n, "settings.keepEditing"),
                           destructive: true,
                         });
                         if (confirmed) Dialog.Close();
@@ -952,7 +959,7 @@ export function registerProjectSettingsDialog(
                     }),
                   }),
                   ui.button({
-                    text: savingSettings ? "Guardando..." : "Guardar cambios",
+                    text: savingSettings ? t(I18n, "settings.saving") : t(I18n, "settings.saveChanges"),
                     variant: "primary",
                     disabled:
                       savingSettings ||
@@ -960,7 +967,7 @@ export function registerProjectSettingsDialog(
                       !settingsNameEditor.Text().trim(),
                     loading: savingSettings,
                     ...(instructionsOverLimit
-                      ? { help: "Las instrucciones permanentes superan el máximo de 16.000 caracteres" }
+                      ? { help: t(I18n, "settings.instructionsOverHelp") }
                       : {}),
                     onPress: view.Handler(() => app.handleSaveProjectSettings(snap)),
                   }),
@@ -971,5 +978,5 @@ export function registerProjectSettingsDialog(
         },
       );
     },
-  });
+  }));
 }

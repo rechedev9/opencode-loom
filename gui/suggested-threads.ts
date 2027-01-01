@@ -1,4 +1,5 @@
 import ui from "@opencode/ui";
+import { t } from "./i18n.ts";
 import type {
   ProjectSnapshot,
   ProjectsApp,
@@ -71,6 +72,7 @@ function renderSetupCard(
   snap: ProjectSnapshot,
   recommendations: readonly SetupRecommendation[],
 ): UiNode {
+  const { I18n } = app.services;
   const projectID = snap.project.id;
   const busy = app.isSetupBusy(projectID);
   const selectedCount = selectedSetupIndices(projectID, recommendations).length;
@@ -79,7 +81,7 @@ function renderSetupCard(
     ui.row({ w: "full", align: "center", justify: "between", gap: 6 }, [
       ui.row({ align: "center", gap: 5, grow: 1, shrink: true, minW: 0 }, [
         ui.icon("settings-gear", { size: 12, color: "icon-weak", shrink: false }),
-        ui.text("Recomendaciones de configuración", {
+        ui.text(t(I18n, "sugg.setupRecommendations"), {
           size: 11,
           weight: "semibold",
           color: "text-muted",
@@ -89,8 +91,8 @@ function renderSetupCard(
         icon: "close",
         size: "small",
         variant: "ghost",
-        label: "Descartar recomendaciones",
-        help: "Descartar recomendaciones",
+        label: t(I18n, "sugg.dismissRecs"),
+        help: t(I18n, "sugg.dismissRecs"),
         disabled: busy,
         onPress: view.Handler(() => app.dismissSetupRecommendations(projectID)),
       }),
@@ -113,7 +115,7 @@ function renderSetupCard(
     ]),
     ui.row({ w: "full", justify: "end", gap: 6 }, [
       ui.button({
-        text: busy ? "Aplicando..." : `Actualizar configuración (${selectedCount})`,
+        text: busy ? t(I18n, "sugg.applying") : t(I18n, "sugg.updateConfig", { count: selectedCount }),
         size: "small",
         variant: "primary",
         disabled: busy || selectedCount === 0,
@@ -129,6 +131,7 @@ function renderSuggestionRow(
   snap: ProjectSnapshot,
   suggestion: SuggestedThread,
 ): UiNode {
+  const { I18n } = app.services;
   const projectID = snap.project.id;
   const key = `${projectID}:${suggestion.id}`;
   const busy = app.getSuggestionBusyKey() === key;
@@ -197,15 +200,15 @@ function renderSuggestionRow(
           icon: "close",
           size: "small",
           variant: "ghost",
-          label: `Descartar ${suggestion.title}`,
-          help: "Descartar sugerencia",
+          label: t(I18n, "sugg.dismissSuggestion", { title: suggestion.title }),
+          help: t(I18n, "sugg.dismissSuggestionHelp"),
           disabled: busy || allBusy,
           onPress: view.Handler(() => app.dismissSuggestedThread(projectID, suggestion.id)),
         }),
       ]),
       ui.row({ w: "full", justify: "end", gap: 6 }, [
         ui.button({
-          text: busy ? "Iniciando..." : "Iniciar",
+          text: busy ? t(I18n, "sugg.starting") : t(I18n, "sugg.start"),
           size: "small",
           variant: "primary",
           disabled: busy || allBusy,
@@ -222,6 +225,7 @@ function renderSuggestionsCard(
   snap: ProjectSnapshot,
   suggestions: readonly SuggestedThread[],
 ): UiNode {
+  const { I18n } = app.services;
   const projectID = snap.project.id;
   const allBusy = app.isSuggestionsBusy(projectID);
 
@@ -229,7 +233,7 @@ function renderSuggestionsCard(
     ui.row({ w: "full", align: "center", justify: "between", gap: 6 }, [
       ui.row({ align: "center", gap: 5, grow: 1, shrink: true, minW: 0 }, [
         ui.icon("checklist", { size: 12, color: "icon-weak", shrink: false }),
-        ui.text(`Hilos sugeridos · ${suggestions.length}`, {
+        ui.text(t(I18n, "sugg.suggestedCount", { count: suggestions.length }), {
           size: 11,
           weight: "semibold",
           color: "text-muted",
@@ -237,7 +241,7 @@ function renderSuggestionsCard(
       ]),
       ui.row({ align: "center", gap: 4, shrink: false }, [
         ui.button({
-          text: allBusy ? "Iniciando..." : "Iniciar todos",
+          text: allBusy ? t(I18n, "sugg.starting") : t(I18n, "sugg.startAll"),
           size: "small",
           variant: "outline",
           disabled: allBusy,
@@ -247,8 +251,8 @@ function renderSuggestionsCard(
           icon: "close",
           size: "small",
           variant: "ghost",
-          label: "Descartar sugerencias",
-          help: "Descartar todas las sugerencias",
+          label: t(I18n, "sugg.dismissSuggestions"),
+          help: t(I18n, "sugg.dismissAllSuggestions"),
           disabled: allBusy,
           onPress: view.Handler(() => app.dismissAllSuggestedThreads(projectID)),
         }),

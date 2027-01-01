@@ -1,8 +1,9 @@
 import type { ProjectSummary, ProjectsApp } from "./types";
+import { t, addLocalized } from "./i18n.ts";
 
 interface ProjectRowAction {
   readonly id: string;
-  readonly title: string;
+  readonly titleKey: string;
   readonly icon: IconName;
   readonly when?: (project: ProjectSummary) => boolean;
   readonly run: (project: ProjectSummary) => void;
@@ -10,57 +11,58 @@ interface ProjectRowAction {
 
 /** Project actions in the right-click menu of its row in the host's session list. */
 export function registerProjectRowMenu(ctx: WindowContext, app: ProjectsApp): void {
+  const { I18n } = app.services;
   const actions: ProjectRowAction[] = [
     {
       id: "project-new-thread",
-      title: "Nuevo hilo...",
+      titleKey: "rowMenu.newThread",
       icon: "plus",
       when: (project) => project.archived !== true,
       run: (project) => app.openNewThreadDialog(project.id),
     },
     {
       id: "project-settings",
-      title: "Ajustes del proyecto",
+      titleKey: "rowMenu.settings",
       icon: "settings-gear",
       run: (project) => app.openProjectSettingsBySummary(project),
     },
     {
       id: "project-notifications",
-      title: "Notificaciones del proyecto",
+      titleKey: "rowMenu.notifications",
       icon: "status",
       run: (project) => app.handleProjectNotifications(project),
     },
     {
       id: "project-pause",
-      title: "Pausar proyecto",
+      titleKey: "rowMenu.pause",
       icon: "stop",
       when: (project) => !project.paused && project.archived !== true,
       run: (project) => app.handleToggleProjectPause(project),
     },
     {
       id: "project-resume",
-      title: "Reanudar proyecto",
+      titleKey: "rowMenu.resume",
       icon: "refresh",
       when: (project) => project.paused && project.archived !== true,
       run: (project) => app.handleToggleProjectPause(project),
     },
     {
       id: "project-archive",
-      title: "Archivar proyecto...",
+      titleKey: "rowMenu.archive",
       icon: "archive",
       when: (project) => project.archived !== true,
       run: (project) => app.handleArchiveProject(project),
     },
     {
       id: "project-unarchive",
-      title: "Desarchivar proyecto",
+      titleKey: "rowMenu.unarchive",
       icon: "arrow-undo-down",
       when: (project) => project.archived === true,
       run: (project) => app.handleUnarchiveProject(project),
     },
     {
       id: "project-delete",
-      title: "Eliminar proyecto...",
+      titleKey: "rowMenu.delete",
       icon: "trash",
       run: (project) => app.handleDeleteProject(project),
     },
@@ -69,10 +71,10 @@ export function registerProjectRowMenu(ctx: WindowContext, app: ProjectsApp): vo
     sessionId ? app.getProjects().find((project) => project.coordinatorSessionID === sessionId) : undefined;
 
   actions.forEach((action, index) => {
-    ctx.AddMenuItem({
+    addLocalized(I18n.Changed, () => ctx.AddMenuItem({
       menu: "session.row",
       id: action.id,
-      title: action.title,
+      title: t(I18n, action.titleKey),
       icon: action.icon,
       order: 30 + index,
       when: (sessionId) => {
@@ -83,6 +85,6 @@ export function registerProjectRowMenu(ctx: WindowContext, app: ProjectsApp): vo
         const project = projectOf(sessionId);
         if (project) action.run(project);
       },
-    });
+    }));
   });
 }

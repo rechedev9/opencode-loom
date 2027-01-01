@@ -1,5 +1,6 @@
 import ui from "@opencode/ui";
 import type { CrossProjectPermissionLists } from "./settings-verify-state";
+import { t, type Translator } from "./i18n.ts";
 
 export interface VerifyPendingSectionOptions {
   readonly command: string;
@@ -10,6 +11,7 @@ export interface VerifyPendingSectionOptions {
 export function renderVerifyPendingSection(
   view: View,
   options: VerifyPendingSectionOptions,
+  translator: Translator,
 ): UiNode {
   return ui.frame(
     {
@@ -26,7 +28,7 @@ export function renderVerifyPendingSection(
       ui.row({ w: "full", align: "center", gap: 6 }, [
         ui.icon("info", { size: 12, color: "status-warning", shrink: false }),
         ui.text(
-          "Pendiente de confirmación — no se ejecutará automáticamente hasta que lo confirmes.",
+          t(translator, "settings.verifyPendingNotice"),
           {
             size: 11,
             color: "status-warning",
@@ -36,7 +38,7 @@ export function renderVerifyPendingSection(
           },
         ),
       ]),
-      ui.text(`Comando guardado: ${options.command}`, {
+      ui.text(t(translator, "settings.verifyPendingSaved", { command: options.command }), {
         size: 11,
         color: "text-strong",
         mono: true,
@@ -45,7 +47,7 @@ export function renderVerifyPendingSection(
       }),
       ui.row({ w: "full", justify: "end" }, [
         ui.button({
-          text: options.busy ? "Confirmando..." : "Confirmar comando",
+          text: options.busy ? t(translator, "settings.verifyPendingConfirming") : t(translator, "settings.verifyPendingConfirm"),
           icon: "check",
           size: "small",
           variant: "primary",
@@ -68,6 +70,7 @@ export interface CrossProjectPermissionsSectionOptions {
 export function renderCrossProjectPermissionsSection(
   view: View,
   options: CrossProjectPermissionsSectionOptions,
+  translator: Translator,
 ): UiNode {
   const permissions = options.permissions;
   return ui.frame(
@@ -85,7 +88,7 @@ export function renderCrossProjectPermissionsSection(
       ui.row({ w: "full", align: "center", gap: 6 }, [
         ui.icon("info", { size: 12, color: "status-warning", shrink: false }),
         ui.text(
-          `Permisos concedidos a otros proyectos: ${options.count} (${permissions.read.length} lectura, ${permissions.manage.length} gestión).`,
+          t(translator, "settings.crossPermsSummary", { count: options.count, read: permissions.read.length, manage: permissions.manage.length }),
           {
             size: 11,
             color: "status-warning",
@@ -97,7 +100,7 @@ export function renderCrossProjectPermissionsSection(
       ]),
       ...(permissions.read.length > 0
         ? [
-            ui.text(`Lectura: ${permissions.read.join(", ")}`, {
+            ui.text(t(translator, "settings.crossPermsRead", { list: permissions.read.join(", ") }), {
               size: 11,
               color: "text-strong",
               mono: true,
@@ -108,7 +111,7 @@ export function renderCrossProjectPermissionsSection(
         : []),
       ...(permissions.manage.length > 0
         ? [
-            ui.text(`Gestión: ${permissions.manage.join(", ")}`, {
+            ui.text(t(translator, "settings.crossPermsManage", { list: permissions.manage.join(", ") }), {
               size: 11,
               color: "text-strong",
               mono: true,
@@ -119,7 +122,7 @@ export function renderCrossProjectPermissionsSection(
         : []),
       ui.row({ w: "full", justify: "end" }, [
         ui.button({
-          text: options.busy ? "Revocando..." : "Revocar permisos",
+          text: options.busy ? t(translator, "settings.crossPermsRevoking") : t(translator, "settings.crossPermsRevoke"),
           icon: "trash",
           size: "small",
           variant: "outline",

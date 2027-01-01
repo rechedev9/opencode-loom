@@ -2,6 +2,7 @@ import ui from "@opencode/ui";
 import { LABEL_FIELD, LABEL_MUTED, TEXT_FAINT, TEXT_HINT } from "./constants";
 import { contextItemIcon } from "./format";
 import { formatModelRef } from "./parsers-common";
+import { t, localeId, addLocalized } from "./i18n";
 import type {
   ArtifactRecord,
   ContextItemAddKind,
@@ -20,7 +21,8 @@ export function renderContextTab(
   snap: ProjectSnapshot,
   sessionId: string,
   callbacks?: ContextViewCallbacks,
-): UiNode[] {
+ ): UiNode[] {
+  const { I18n } = app.services;
   const coordModel = formatModelRef(snap.project.coordinatorModel);
   const threadModel = formatModelRef(snap.project.threadModel);
   const memoryBusyKey = app.getMemoryBusyKey();
@@ -29,16 +31,16 @@ export function renderContextTab(
   return [
     // Context header with HANDOFF export
     ui.row({ w: "full", align: "center", justify: "between", gap: 6 }, [
-      ui.text("Contexto del proyecto", LABEL_MUTED),
+      ui.text(t(I18n, "ctx.projectContext"), LABEL_MUTED),
       ...(callbacks?.onExportHandoff
         ? [
             ui.button({
               key: `export-handoff-${snap.project.id}`,
-              text: "Exportar HANDOFF.md",
+              text: t(I18n, "ctx.exportHandoff"),
               icon: "download",
               size: "small",
               variant: "ghost-muted",
-              help: "Generar y copiar HANDOFF.md del proyecto",
+              help: t(I18n, "ctx.exportHandoffHelp"),
               onPress: view.Handler(() => {
                 if (callbacks.onExportHandoff) {
                   callbacks.onExportHandoff(snap.project.id);
@@ -52,9 +54,9 @@ export function renderContextTab(
     // Goal & Instructions
     ui.col({ w: "full", gap: 6 }, [
       ui.row({ w: "full", align: "center", justify: "between" }, [
-        ui.text("Instrucciones", LABEL_MUTED),
+        ui.text(t(I18n, "ctx.instructions"), LABEL_MUTED),
         ui.button({
-          text: "Editar",
+          text: t(I18n, "ctx.edit"),
           size: "small",
           variant: "ghost-muted",
           onPress: view.Handler(() => app.openProjectSettings(snap)),
@@ -83,7 +85,7 @@ export function renderContextTab(
         },
         [
           ui.text(
-            snap.project.instructions || "Sin instrucciones permanentes configuradas.",
+            snap.project.instructions || t(I18n, "ctx.noPermanentInstructions"),
             {
               size: 12,
               color: snap.project.instructions ? "text-base" : "text-weaker",
@@ -99,7 +101,7 @@ export function renderContextTab(
     ...(coordModel || threadModel
       ? [
           ui.col({ w: "full", gap: 6 }, [
-            ui.text("Modelos por defecto", LABEL_MUTED),
+            ui.text(t(I18n, "ctx.defaultModels"), LABEL_MUTED),
             ui.frame(
               {
                 direction: "col",
@@ -116,7 +118,7 @@ export function renderContextTab(
                 ...(coordModel
                   ? [
                       ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
-                        ui.text("Coordinador", TEXT_HINT),
+                        ui.text(t(I18n, "ctx.coordinator"), TEXT_HINT),
                         ui.text(coordModel, {
                           size: 11,
                           color: "text-strong",
@@ -130,7 +132,7 @@ export function renderContextTab(
                 ...(threadModel
                   ? [
                       ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
-                        ui.text("Hilos", TEXT_HINT),
+                        ui.text(t(I18n, "ctx.threads"), TEXT_HINT),
                         ui.text(threadModel, {
                           size: 11,
                           color: "text-strong",
@@ -151,7 +153,7 @@ export function renderContextTab(
     ...(snap.project.artifacts.length > 0
       ? [
           ui.col({ w: "full", gap: 6 }, [
-            ui.text(`Artefactos (${snap.project.artifacts.length})`, LABEL_MUTED),
+            ui.text(t(I18n, "ctx.artifactsCount", { count: snap.project.artifacts.length }), LABEL_MUTED),
             ...snap.project.artifacts.map((artifact) =>
               ui.row(
                 {
@@ -179,7 +181,7 @@ export function renderContextTab(
                       radius: 5,
                       hover: "surface-hover",
                       cursor: "pointer",
-                      help: `Vista previa de ${artifact.title}`,
+                      help: t(I18n, "ctx.artifactPreview", { title: artifact.title }),
                       onPress: view.Handler(() => {
                         if (callbacks?.onPreviewArtifact) {
                           callbacks.onPreviewArtifact(artifact, snap.project.id, sessionId);
@@ -229,8 +231,8 @@ export function renderContextTab(
                     icon: "open-file",
                     size: "small",
                     variant: "ghost",
-                    label: `Abrir ${artifact.title} en Workspace`,
-                    help: "Abrir archivo en Workspace",
+                    label: t(I18n, "ctx.openInWorkspace", { title: artifact.title }),
+                    help: t(I18n, "ctx.openFileWorkspace"),
                     shrink: false,
                     onPress: view.Handler(() =>
                       app.handleOpenContextTarget(
@@ -251,16 +253,16 @@ export function renderContextTab(
     // Shared memory
     ui.col({ w: "full", gap: 6 }, [
       ui.row({ w: "full", align: "center", justify: "between" }, [
-        ui.text(`Memoria compartida (${snap.project.memory.length})`, LABEL_MUTED),
+        ui.text(t(I18n, "ctx.sharedMemory", { count: snap.project.memory.length }), LABEL_MUTED),
         ui.button({
-          text: "Gestionar",
+          text: t(I18n, "ctx.manage"),
           size: "small",
           variant: "ghost-muted",
           onPress: view.Handler(() => app.openProjectSettings(snap)),
         }),
       ]),
       ...(snap.project.memory.length === 0
-        ? [ui.text("Sin recuerdos guardados todavía.", TEXT_FAINT)]
+        ? [ui.text(t(I18n, "ctx.noMemories"), TEXT_FAINT)]
         : snap.project.memory.map((entry) =>
             ui.frame(
               {
@@ -289,8 +291,8 @@ export function renderContextTab(
                     icon: "trash",
                     size: "small",
                     variant: "ghost",
-                    label: `Borrar ${entry.key}`,
-                    help: "Borrar entrada de memoria",
+                    label: t(I18n, "ctx.deleteMemory", { key: entry.key }),
+                    help: t(I18n, "ctx.deleteMemoryEntry"),
                     disabled: memoryBusyKey === entry.key,
                     onPress: view.Handler(() => app.handleDeleteMemory(snap.project.id, entry.key)),
                   }),
@@ -309,20 +311,20 @@ export function renderContextTab(
     // Linked context items (interactive + add/open/remove)
     ui.col({ w: "full", gap: 6 }, [
       ui.row({ w: "full", align: "center", justify: "between" }, [
-        ui.text(`Contexto vinculado (${snap.project.contextItems.length})`, LABEL_MUTED),
+        ui.text(t(I18n, "ctx.linkedContext", { count: snap.project.contextItems.length }), LABEL_MUTED),
         ui.button({
-          text: "Añadir",
+          text: t(I18n, "ctx.add"),
           icon: "plus",
           size: "small",
           variant: "ghost-muted",
-          help: "Añadir archivo, carpeta o URL al contexto del proyecto",
+          help: t(I18n, "ctx.addHelp"),
           onPress: view.Handler(() => app.openAddContextDialog(snap.project.id)),
         }),
       ]),
       ...(snap.project.contextItems.length === 0
         ? [
             ui.text(
-              "Sin rutas ni enlaces vinculados. Usa + Añadir para adjuntar archivos, carpetas o URLs.",
+              t(I18n, "ctx.noLinked"),
               TEXT_FAINT,
             ),
           ]
@@ -355,7 +357,7 @@ export function renderContextTab(
                     radius: 5,
                     hover: "surface-hover",
                     cursor: "pointer",
-                    help: `Abrir ${item.target}`,
+                    help: t(I18n, "ctx.openTarget", { target: item.target }),
                     onPress: view.Handler(() =>
                       app.handleOpenContextTarget(
                         item.target,
@@ -393,8 +395,8 @@ export function renderContextTab(
                   icon: "trash",
                   size: "small",
                   variant: "ghost",
-                  label: `Eliminar ${item.label}`,
-                  help: "Quitar elemento de contexto",
+                  label: t(I18n, "ctx.deleteItem", { label: item.label }),
+                  help: t(I18n, "ctx.removeItem"),
                   disabled: busyRemove,
                   onPress: view.Handler(() =>
                     app.handleRemoveContextItem(snap.project.id, item.id, sessionId),
@@ -411,27 +413,28 @@ export function renderAutomationsTab(
   view: View,
   app: ProjectsApp,
   snap: ProjectSnapshot,
-): UiNode[] {
+ ): UiNode[] {
+  const { I18n } = app.services;
   const state = app.getAutomationsState(snap.project.id);
   const deletingId = app.getDeletingAutomationId();
 
   return [
     ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
-      ui.text("Tareas programadas", LABEL_MUTED),
+      ui.text(t(I18n, "ctx.scheduledTasks"), LABEL_MUTED),
       ui.row({ align: "center", gap: 4 }, [
         ui.iconButton({
           icon: "refresh",
           size: "small",
           variant: "ghost",
-          label: "Actualizar automatizaciones",
-          help: "Actualizar automatizaciones",
+          label: t(I18n, "ctx.refreshAutomations"),
+          help: t(I18n, "ctx.refreshAutomations"),
           disabled: state.loading,
           onPress: view.Handler(() => app.loadAutomations(snap.project.id, true)),
         }),
         ...(!state.disabled
           ? [
               ui.button({
-                text: "Nueva",
+                text: t(I18n, "ctx.new"),
                 icon: "plus",
                 size: "small",
                 variant: "outline",
@@ -446,7 +449,7 @@ export function renderAutomationsTab(
       ? [
           ui.row({ w: "full", align: "center", gap: 8, py: 12 }, [
             ui.loader({ size: 13 }),
-            ui.text("Cargando tareas programadas...", TEXT_HINT),
+            ui.text(t(I18n, "ctx.loadingTasks"), TEXT_HINT),
           ]),
         ]
       : []),
@@ -468,7 +471,7 @@ export function renderAutomationsTab(
             [
               ui.row({ align: "center", gap: 6 }, [
                 ui.icon("clock", { size: 14, color: "icon-weak" }),
-                ui.text("Automatizaciones desactivadas", {
+                ui.text(t(I18n, "ctx.automationsDisabled"), {
                   size: 12,
                   weight: "semibold",
                   color: "text-strong",
@@ -476,7 +479,7 @@ export function renderAutomationsTab(
               ]),
               ui.text(
                 state.disabledReason ??
-                  "Las tareas programadas están desactivadas en el servidor actual. Actívalas en la configuración para programar ejecuciones periódicas.",
+                  t(I18n, "ctx.automationsDisabledBody"),
                 {
                   size: 11,
                   color: "text-weak",
@@ -515,18 +518,18 @@ export function renderAutomationsTab(
       ? [
           ui.col({ w: "full", py: 24, px: 12, align: "center", gap: 8 }, [
             ui.icon("clock", { size: 20, color: "icon-weaker" }),
-            ui.text("Sin tareas programadas", {
+            ui.text(t(I18n, "ctx.noTasks"), {
               size: 12,
               weight: "medium",
               color: "text-weak",
               textAlign: "center",
             }),
             ui.text(
-              "Programa revisiones periódicas, resúmenes diarios o checks automáticos para este proyecto.",
+              t(I18n, "ctx.noTasksBody"),
               { size: 11, color: "text-weaker", textAlign: "center", wrap: true },
             ),
             ui.button({
-              text: "Crear automatización",
+              text: t(I18n, "ctx.createAutomation"),
               icon: "plus",
               size: "small",
               variant: "outline",
@@ -575,15 +578,15 @@ export function renderAutomationsTab(
                 ]),
                 ui.row({ align: "center", gap: 4, shrink: false }, [
                   ui.badge({
-                    text: item.status === "active" ? "Activa" : item.status,
+                    text: item.status === "active" ? t(I18n, "ctx.active") : item.status,
                     variant: item.status === "active" ? "accent" : "subtle",
                   }),
                   ui.iconButton({
                     icon: "trash",
                     size: "small",
                     variant: "ghost",
-                    label: `Borrar ${item.name}`,
-                    help: "Eliminar automatización",
+                    label: t(I18n, "ctx.deleteAutomationName", { name: item.name }),
+                    help: t(I18n, "ctx.deleteAutomation"),
                     disabled: busyDelete,
                     onPress: view.Handler(() =>
                       app.handleDeleteAutomation(snap.project.id, item.id),
@@ -601,7 +604,7 @@ export function renderAutomationsTab(
                 }),
                 ...(item.runCount !== undefined
                   ? [
-                      ui.text(`${item.runCount} ejec.`, {
+                      ui.text(t(I18n, "ctx.runs", { count: item.runCount }), {
                         size: 10,
                         color: "text-weaker",
                         tabular: true,
@@ -625,7 +628,7 @@ export function renderAutomationsTab(
                     ui.row({ w: "full", align: "center", justify: "between", gap: 6 }, [
                       ...(item.nextDueAt
                         ? [
-                            ui.text(`Próxima: ${item.nextDueAt}`, {
+                            ui.text(t(I18n, "ctx.next", { value: item.nextDueAt }), {
                               size: 10,
                               color: "text-weaker",
                               noWrap: true,
@@ -635,7 +638,7 @@ export function renderAutomationsTab(
                         : [ui.box({})]),
                       ...(item.lastOutcome
                         ? [
-                            ui.text(`Última: ${item.lastOutcome}`, {
+                            ui.text(t(I18n, "ctx.last", { value: item.lastOutcome }), {
                               size: 10,
                               color: "text-weaker",
                               noWrap: true,
@@ -653,7 +656,7 @@ export function renderAutomationsTab(
 }
 
 export function registerContextDialogs(ctx: WindowContext, app: ProjectsApp): void {
-  const { Dialog, Workspace } = app.services;
+  const { Dialog, Workspace, I18n } = app.services;
   const {
     contextTargetEditor,
     contextLabelEditor,
@@ -663,14 +666,14 @@ export function registerContextDialogs(ctx: WindowContext, app: ProjectsApp): vo
   } = app.editors;
 
   // Dialog: Add context item
-  ctx.AddDialog({
+  addLocalized(I18n.Changed, () => ctx.AddDialog({
     id: "add-context-item",
-    title: "Añadir contexto",
+    title: t(I18n, "ctx.addContext"),
     size: "medium",
     render: (view) =>
       view.Memo(
         "add-context-item-dialog",
-        `${app.changed.Version()}:${app.getContextProjectId() ?? ""}:${app.getContextKind()}:${app.isAddingContextItem()}:${contextTargetEditor.Version()}:${contextLabelEditor.Version()}`,
+        `${app.changed.Version()}:${app.getContextProjectId() ?? ""}:${app.getContextKind()}:${app.isAddingContextItem()}:${contextTargetEditor.Version()}:${contextLabelEditor.Version()}:${localeId(I18n)}`,
         () => {
           const kind = app.getContextKind();
           const adding = app.isAddingContextItem();
@@ -678,21 +681,21 @@ export function registerContextDialogs(ctx: WindowContext, app: ProjectsApp): vo
 
           return ui.col({ w: "full" }, [
             ui.dialogHeader({
-              title: "Añadir al contexto",
-              description: "Vincula un archivo, carpeta o URL relevante para todo el proyecto.",
+              title: t(I18n, "ctx.addToContext"),
+              description: t(I18n, "ctx.addToContextDesc"),
             }),
             ui.divider(),
             ui.col({ w: "full", pad: 16, gap: 12 }, [
               ui.col({ w: "full", gap: 4 }, [
-                ui.text("Tipo", LABEL_FIELD),
+                ui.text(t(I18n, "ctx.type"), LABEL_FIELD),
                 ui.select({
                   key: "context-item-kind",
                   w: "full",
                   value: kind,
                   options: [
-                    { value: "file", label: "Archivo" },
-                    { value: "folder", label: "Carpeta" },
-                    { value: "url", label: "URL / Enlace" },
+                    { value: "file", label: t(I18n, "ctx.file") },
+                    { value: "folder", label: t(I18n, "ctx.folder") },
+                    { value: "url", label: t(I18n, "ctx.urlLink") },
                   ],
                   onChange: view.Handler((ev) => {
                     const next: ContextItemAddKind =
@@ -706,7 +709,7 @@ export function registerContextDialogs(ctx: WindowContext, app: ProjectsApp): vo
                 }),
               ]),
               ui.col({ w: "full", gap: 4 }, [
-                ui.text(kind === "url" ? "URL" : "Ruta", LABEL_FIELD),
+                ui.text(kind === "url" ? t(I18n, "ctx.url") : t(I18n, "ctx.path"), LABEL_FIELD),
                 ui.row({ w: "full", align: "center", gap: 6 }, [
                   ui.box({ grow: 1, shrink: true, minW: 0 }, [
                     ui.field({
@@ -724,7 +727,7 @@ export function registerContextDialogs(ctx: WindowContext, app: ProjectsApp): vo
                   ...(kind !== "url"
                     ? [
                         ui.button({
-                          text: "Examinar",
+                          text: t(I18n, "ctx.browse"),
                           icon: kind === "folder" ? "folder" : "open-file",
                           size: "small",
                           variant: "outline",
@@ -752,23 +755,23 @@ export function registerContextDialogs(ctx: WindowContext, app: ProjectsApp): vo
                 ]),
               ]),
               ui.col({ w: "full", gap: 4 }, [
-                ui.text("Etiqueta (opcional)", LABEL_FIELD),
+                ui.text(t(I18n, "ctx.labelOptional"), LABEL_FIELD),
                 ui.field({
                   key: "context-item-label",
                   editor: contextLabelEditor,
-                  placeholder: "Ej. Especificación API v2",
+                  placeholder: t(I18n, "ctx.labelExample"),
                 }),
               ]),
             ]),
             ui.divider(),
             ui.row({ w: "full", px: 16, py: 12, justify: "end", gap: 8 }, [
               ui.button({
-                text: "Cancelar",
+                text: t(I18n, "common.cancel"),
                 variant: "ghost",
                 onPress: view.Handler(() => Dialog.Close()),
               }),
               ui.button({
-                text: adding ? "Añadiendo..." : "Añadir",
+                text: adding ? t(I18n, "ctx.adding") : t(I18n, "ctx.add"),
                 icon: "plus",
                 variant: "primary",
                 disabled: !canSave,
@@ -779,17 +782,17 @@ export function registerContextDialogs(ctx: WindowContext, app: ProjectsApp): vo
           ]);
         },
       ),
-  });
+  }));
 
   // Dialog: New automation
-  ctx.AddDialog({
+  addLocalized(I18n.Changed, () => ctx.AddDialog({
     id: "new-automation",
-    title: "Nueva automatización",
+    title: t(I18n, "ctx.newAutomation"),
     size: "medium",
     render: (view) =>
       view.Memo(
         "new-automation-dialog",
-        `${app.changed.Version()}:${app.getAutomationProjectId() ?? ""}:${app.getAutomationTriggerKind()}:${app.isCreatingAutomation()}:${automationNameEditor.Version()}:${automationScheduleEditor.Version()}:${automationPromptEditor.Version()}`,
+        `${app.changed.Version()}:${app.getAutomationProjectId() ?? ""}:${app.getAutomationTriggerKind()}:${app.isCreatingAutomation()}:${automationNameEditor.Version()}:${automationScheduleEditor.Version()}:${automationPromptEditor.Version()}:${localeId(I18n)}`,
         () => {
           const triggerKind = app.getAutomationTriggerKind();
           const creating = app.isCreatingAutomation();
@@ -801,10 +804,10 @@ export function registerContextDialogs(ctx: WindowContext, app: ProjectsApp): vo
 
           const scheduleLabel =
             triggerKind === "every"
-              ? "Intervalo (every)"
+              ? t(I18n, "ctx.scheduleEvery")
               : triggerKind === "cron"
-                ? "Expresión Cron"
-                : "Fecha/hora o relativo (at)";
+                ? t(I18n, "ctx.scheduleCron")
+                : t(I18n, "ctx.scheduleAt");
 
           const schedulePlaceholder =
             triggerKind === "every"
@@ -815,29 +818,29 @@ export function registerContextDialogs(ctx: WindowContext, app: ProjectsApp): vo
 
           return ui.col({ w: "full" }, [
             ui.dialogHeader({
-              title: "Nueva tarea programada",
-              description: "Ejecuta automáticamente un prompt en el proyecto según el horario.",
+              title: t(I18n, "ctx.newScheduledTask"),
+              description: t(I18n, "ctx.newScheduledTaskDesc"),
             }),
             ui.divider(),
             ui.col({ w: "full", pad: 16, gap: 12 }, [
               ui.col({ w: "full", gap: 4 }, [
-                ui.text("Nombre", LABEL_FIELD),
+                ui.text(t(I18n, "ctx.name"), LABEL_FIELD),
                 ui.field({
                   key: "auto-name",
                   editor: automationNameEditor,
-                  placeholder: "Ej. Revisar PRs pendientes",
+                  placeholder: t(I18n, "ctx.nameExample"),
                 }),
               ]),
               ui.col({ w: "full", gap: 4 }, [
-                ui.text("Tipo de programación", LABEL_FIELD),
+                ui.text(t(I18n, "ctx.scheduleType"), LABEL_FIELD),
                 ui.select({
                   key: "auto-trigger-kind",
                   w: "full",
                   value: triggerKind,
                   options: [
-                    { value: "every", label: "Cada intervalo (every)" },
-                    { value: "cron", label: "Expresión Cron (cron)" },
-                    { value: "at", label: "Una sola vez (at)" },
+                    { value: "every", label: t(I18n, "ctx.every") },
+                    { value: "cron", label: t(I18n, "ctx.cron") },
+                    { value: "at", label: t(I18n, "ctx.at") },
                   ],
                   onChange: view.Handler((ev) => {
                     const next =
@@ -860,11 +863,11 @@ export function registerContextDialogs(ctx: WindowContext, app: ProjectsApp): vo
                 }),
               ]),
               ui.col({ w: "full", gap: 4 }, [
-                ui.text("Prompt a ejecutar", LABEL_FIELD),
+                ui.text(t(I18n, "ctx.promptToRun"), LABEL_FIELD),
                 ui.field({
                   key: "auto-prompt",
                   editor: automationPromptEditor,
-                  placeholder: "Describe qué debe comprobar o ejecutar el coordinador...",
+                  placeholder: t(I18n, "ctx.promptPlaceholder"),
                   multiline: true,
                   minH: 80,
                   maxH: 150,
@@ -874,12 +877,12 @@ export function registerContextDialogs(ctx: WindowContext, app: ProjectsApp): vo
             ui.divider(),
             ui.row({ w: "full", px: 16, py: 12, justify: "end", gap: 8 }, [
               ui.button({
-                text: "Cancelar",
+                text: t(I18n, "common.cancel"),
                 variant: "ghost",
                 onPress: view.Handler(() => Dialog.Close()),
               }),
               ui.button({
-                text: creating ? "Creando..." : "Programar",
+                text: creating ? t(I18n, "ctx.creating") : t(I18n, "ctx.schedule"),
                 icon: "clock",
                 variant: "primary",
                 disabled: !canCreate,
@@ -890,5 +893,5 @@ export function registerContextDialogs(ctx: WindowContext, app: ProjectsApp): vo
           ]);
         },
       ),
-  });
+  }));
 }

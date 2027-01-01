@@ -3,6 +3,7 @@ import { LABEL_MUTED, TEXT_FAINT } from "./constants";
 import { homeProjectsDigest } from "./memo-keys";
 import { resolveProjectColor, resolveProjectIcon } from "./sidebar";
 import type { ProjectSummary, ProjectsApp } from "./types";
+import { t, localeId, type Translator } from "./i18n.ts";
 
 export interface HomeProjectsDeps {
   readonly app: ProjectsApp;
@@ -10,7 +11,7 @@ export interface HomeProjectsDeps {
   readonly openMissionControl: () => void;
 }
 
-function renderEmptyHome(view: View, app: ProjectsApp): UiNode {
+function renderEmptyHome(view: View, app: ProjectsApp, I18n: Translator): UiNode {
   return ui.frame(
     {
       direction: "row",
@@ -27,15 +28,15 @@ function renderEmptyHome(view: View, app: ProjectsApp): UiNode {
     },
     [
       ui.col({ gap: 2, grow: 1, shrink: true, minW: 0 }, [
-        ui.text("Empieza creando un proyecto", { size: 13, weight: "medium", color: "text-strong" }),
-        ui.text("Coordina hilos en paralelo con memoria compartida, contexto y diffs.", {
+        ui.text(t(I18n, "home.startTitle"), { size: 13, weight: "medium", color: "text-strong" }),
+        ui.text(t(I18n, "home.startDesc"), {
           size: 11,
           color: "text-weak",
           wrap: true,
         }),
       ]),
       ui.button({
-        text: "Crear proyecto",
+        text: t(I18n, "home.createProject"),
         icon: "plus",
         size: "small",
         variant: "primary",
@@ -45,7 +46,7 @@ function renderEmptyHome(view: View, app: ProjectsApp): UiNode {
   );
 }
 
-function renderProjectCard(view: View, app: ProjectsApp, project: ProjectSummary): UiNode {
+function renderProjectCard(view: View, app: ProjectsApp, project: ProjectSummary, I18n: Translator): UiNode {
   const icon = resolveProjectIcon(project.icon);
   const color = resolveProjectColor(project.color, project.name);
   return ui.frame(
@@ -91,10 +92,10 @@ function renderProjectCard(view: View, app: ProjectsApp, project: ProjectSummary
               ]
             : []),
           ...(project.waitingCount > 0
-            ? [ui.badge({ text: `${project.waitingCount} esperando`, variant: "warning" })]
+            ? [ui.badge({ text: t(I18n, "home.waitingBadge", { count: project.waitingCount }), variant: "warning" })]
             : []),
           ...(project.workingCount === 0 && project.waitingCount === 0
-            ? [ui.text(project.paused ? "pausado" : `${project.totalThreads} hilos`, TEXT_FAINT)]
+            ? [ui.text(project.paused ? t(I18n, "home.pausedLower") : t(I18n, "home.threadsCount", { count: project.totalThreads }), TEXT_FAINT)]
             : []),
         ]),
       ]),
@@ -105,7 +106,7 @@ function renderProjectCard(view: View, app: ProjectsApp, project: ProjectSummary
   );
 }
 
-function renderArchivedRow(view: View, app: ProjectsApp, project: ProjectSummary): UiNode {
+function renderArchivedRow(view: View, app: ProjectsApp, project: ProjectSummary, I18n: Translator): UiNode {
   return ui.row({ key: `home-archived-${project.id}`, w: "full", align: "center", gap: 8, px: 4 }, [
     ui.text(project.name, {
       size: 12,
@@ -117,7 +118,7 @@ function renderArchivedRow(view: View, app: ProjectsApp, project: ProjectSummary
       minW: 0,
     }),
     ui.button({
-      text: "Desarchivar",
+      text: t(I18n, "home.unarchive"),
       size: "small",
       variant: "ghost",
       onPress: view.Handler(() => app.handleUnarchiveProject(project)),
@@ -126,8 +127,8 @@ function renderArchivedRow(view: View, app: ProjectsApp, project: ProjectSummary
       icon: "trash",
       size: "small",
       variant: "ghost",
-      label: `Eliminar ${project.name}`,
-      help: "Eliminar proyecto",
+      label: t(I18n, "home.deleteProject", { name: project.name }),
+      help: t(I18n, "home.deleteProjectHelp"),
       onPress: view.Handler(() => app.handleDeleteProject(project)),
     }),
   ]);
@@ -143,18 +144,19 @@ export function registerHomeProjectsSlot(ctx: WindowContext, deps: HomeProjectsD
     at: "home.main",
     order: 5,
     render: (view) => {
+      const { I18n } = app.services;
       // Reactive read only; the Memo key is the visible project digest.
       void sidebarSignal.Version();
       const all = app.getProjects();
       const active = all.filter((project) => project.archived !== true);
       const archived = all.filter((project) => project.archived === true);
 
-      return view.Memo("home-projects", `${homeProjectsDigest(all)}:${archivedOpen ? 1 : 0}`, () =>
+      return view.Memo("home-projects", `${homeProjectsDigest(all)}:${archivedOpen ? 1 : 0}:${localeId(I18n)}`, () =>
         ui.col({ w: "full", maxW: 760, px: 16, py: 12, gap: 10 }, [
           ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
             ui.row({ align: "center", gap: 6 }, [
               ui.icon("folder", { size: 13, color: "icon-weak" }),
-              ui.text("Proyectos", { size: 12, weight: "semibold", color: "text-muted" }),
+              ui.text(t(I18n, "home.projects"), { size: 12, weight: "semibold", color: "text-muted" }),
             ]),
             ui.row({ align: "center", gap: 6, shrink: false }, [
               ui.button({
@@ -164,7 +166,7 @@ export function registerHomeProjectsSlot(ctx: WindowContext, deps: HomeProjectsD
                 onPress: view.Handler(openMissionControl),
               }),
               ui.button({
-                text: "+ Nuevo proyecto",
+                text: t(I18n, "home.newProject"),
                 size: "small",
                 variant: "outline",
                 onPress: view.Handler(() => app.openNewProjectDialog()),
@@ -172,10 +174,10 @@ export function registerHomeProjectsSlot(ctx: WindowContext, deps: HomeProjectsD
             ]),
           ]),
           active.length === 0
-            ? renderEmptyHome(view, app)
+            ? renderEmptyHome(view, app, I18n)
             : ui.row(
                 { w: "full", cols: active.length === 1 ? 1 : 2, gap: 8, wrap: true },
-                active.map((project) => renderProjectCard(view, app, project)),
+                active.map((project) => renderProjectCard(view, app, project, I18n)),
               ),
           ...(archived.length > 0
             ? [
@@ -195,7 +197,7 @@ export function registerHomeProjectsSlot(ctx: WindowContext, deps: HomeProjectsD
                     }),
                   },
                   [
-                    ui.text(`Archivados · ${archived.length}`, LABEL_MUTED),
+                    ui.text(t(I18n, "home.archivedCount", { count: archived.length }), LABEL_MUTED),
                     ui.icon(archivedOpen ? "chevron-down" : "chevron-right", {
                       size: 11,
                       color: "icon-weaker",
@@ -203,7 +205,7 @@ export function registerHomeProjectsSlot(ctx: WindowContext, deps: HomeProjectsD
                     }),
                   ],
                 ),
-                ...(archivedOpen ? archived.map((project) => renderArchivedRow(view, app, project)) : []),
+                ...(archivedOpen ? archived.map((project) => renderArchivedRow(view, app, project, I18n)) : []),
               ]
             : []),
         ]),

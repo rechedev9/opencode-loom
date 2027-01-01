@@ -1,9 +1,11 @@
 import type { RpcBridgeActionContext } from "./rpc-bridge";
+import { t } from "./i18n";
 import { getNumber, unwrapRpc } from "./parsers-common";
 import { clearSetupSelection, selectedSetupIndices } from "./suggested-threads";
 
 export function createSuggestionActions(ctx: RpcBridgeActionContext) {
   const {
+    I18n,
     Server,
     Sessions,
     Dialog,
@@ -32,11 +34,11 @@ export function createSuggestionActions(ctx: RpcBridgeActionContext) {
           suggestionID,
         });
         if (!res.ok) {
-          reportRpcFailure(res, "No se pudo iniciar el hilo");
+          reportRpcFailure(res, t(I18n, "fail.startThread"));
         } else if (storeSnapshotFromJson(res.json)) {
-          toastOk("Hilo iniciado");
+          toastOk(t(I18n, "actions.threadStartedPlain"));
         } else {
-          toastError("No se pudo recargar el proyecto tras iniciar el hilo");
+          toastError(t(I18n, "fail.reloadAfterStart"));
         }
       } finally {
         state.suggestionBusyKey = null;
@@ -56,12 +58,12 @@ export function createSuggestionActions(ctx: RpcBridgeActionContext) {
           projectID,
         });
         if (!res.ok) {
-          reportRpcFailure(res, "No se pudieron iniciar los hilos sugeridos");
+          reportRpcFailure(res, t(I18n, "fail.startSuggested"));
         } else if (storeSnapshotFromJson(res.json)) {
           const startedCount = getNumber(unwrapRpc(res.json), "startedCount") ?? 0;
-          toastOk(startedCount > 0 ? `${startedCount} hilos iniciados` : "Sin hilos por iniciar");
+          toastOk(startedCount > 0 ? t(I18n, "fail.startedCount", { count: startedCount }) : t(I18n, "fail.noThreadsToStart"));
         } else {
-          toastError("No se pudo recargar el proyecto tras iniciar los hilos");
+          toastError(t(I18n, "fail.reloadAfterStartThreads"));
         }
       } finally {
         state.suggestionsBusyProjectId = null;
@@ -83,11 +85,11 @@ export function createSuggestionActions(ctx: RpcBridgeActionContext) {
           suggestionID,
         });
         if (!res.ok) {
-          reportRpcFailure(res, "No se pudo descartar la sugerencia");
+          reportRpcFailure(res, t(I18n, "fail.dismissSuggestion"));
         } else if (!storeSnapshotFromJson(res.json)) {
-          toastError("No se pudo recargar el proyecto tras descartar la sugerencia");
+          toastError(t(I18n, "fail.reloadAfterDismiss"));
         } else {
-          toastOk("Sugerencia descartada");
+          toastOk(t(I18n, "fail.dismissed"));
         }
       } finally {
         state.suggestionBusyKey = null;
@@ -103,13 +105,10 @@ export function createSuggestionActions(ctx: RpcBridgeActionContext) {
       const snap = maps.snapshotsByProject.get(projectID);
       const pendingCount = snap?.project.suggestedThreads?.length ?? 0;
       const confirmed = await Dialog.ConfirmAsync({
-        title: "Descartar todas las sugerencias",
-        body:
-          pendingCount > 0
-            ? `Se descartarán ${pendingCount} ${pendingCount === 1 ? "hilo sugerido" : "hilos sugeridos"} del Coordinador. Esta acción no se puede deshacer.`
-            : "Se descartarán todos los hilos sugeridos del Coordinador. Esta acción no se puede deshacer.",
-        confirmLabel: "Descartar todas",
-        cancelLabel: "Cancelar",
+        title: t(I18n, "fail.dismissAllTitle"),
+        body: pendingCount > 0 ? t(I18n, "fail.dismissAllBody", { count: pendingCount }) : t(I18n, "fail.dismissAllBodyPlain"),
+        confirmLabel: t(I18n, "fail.dismissAllConfirm"),
+        cancelLabel: t(I18n, "common.cancel"),
         destructive: true,
       });
       if (!confirmed) return;
@@ -121,11 +120,11 @@ export function createSuggestionActions(ctx: RpcBridgeActionContext) {
           projectID,
         });
         if (!res.ok) {
-          reportRpcFailure(res, "No se pudieron descartar las sugerencias");
+          reportRpcFailure(res, t(I18n, "fail.dismissAllSuggestions"));
         } else if (!storeSnapshotFromJson(res.json)) {
-          toastError("No se pudo recargar el proyecto tras descartar las sugerencias");
+          toastError(t(I18n, "fail.reloadAfterDismissAll"));
         } else {
-          toastOk("Sugerencias descartadas");
+          toastOk(t(I18n, "fail.dismissedAll"));
         }
       } finally {
         state.suggestionsBusyProjectId = null;
@@ -149,12 +148,12 @@ export function createSuggestionActions(ctx: RpcBridgeActionContext) {
           enabledIndices,
         });
         if (!res.ok) {
-          reportRpcFailure(res, "No se pudo actualizar la configuración");
+          reportRpcFailure(res, t(I18n, "fail.updateConfig"));
         } else if (storeSnapshotFromJson(res.json)) {
           clearSetupSelection(projectID);
-          toastOk("Configuración actualizada");
+          toastOk(t(I18n, "fail.configUpdated"));
         } else {
-          toastError("No se pudo recargar el proyecto tras actualizar la configuración");
+          toastError(t(I18n, "fail.reloadAfterConfig"));
         }
       } finally {
         state.setupBusyProjectId = null;
@@ -170,13 +169,10 @@ export function createSuggestionActions(ctx: RpcBridgeActionContext) {
       const snap = maps.snapshotsByProject.get(projectID);
       const recommendationCount = snap?.project.setupRecommendations?.length ?? 0;
       const confirmed = await Dialog.ConfirmAsync({
-        title: "Descartar recomendaciones",
-        body:
-          recommendationCount > 0
-            ? `Se descartarán ${recommendationCount} ${recommendationCount === 1 ? "recomendación de configuración" : "recomendaciones de configuración"} sin aplicarlas. Esta acción no se puede deshacer.`
-            : "Se descartarán las recomendaciones de configuración sin aplicarlas. Esta acción no se puede deshacer.",
-        confirmLabel: "Descartar recomendaciones",
-        cancelLabel: "Cancelar",
+        title: t(I18n, "fail.dismissRecTitle"),
+        body: recommendationCount > 0 ? t(I18n, "fail.dismissRecBody", { count: recommendationCount }) : t(I18n, "fail.dismissRecBodyPlain"),
+        confirmLabel: t(I18n, "fail.dismissRecConfirm"),
+        cancelLabel: t(I18n, "common.cancel"),
         destructive: true,
       });
       if (!confirmed) return;
@@ -188,12 +184,12 @@ export function createSuggestionActions(ctx: RpcBridgeActionContext) {
           projectID,
         });
         if (!res.ok) {
-          reportRpcFailure(res, "No se pudieron descartar las recomendaciones");
+          reportRpcFailure(res, t(I18n, "fail.dismissRec"));
         } else if (storeSnapshotFromJson(res.json)) {
           clearSetupSelection(projectID);
-          toastOk("Recomendaciones descartadas");
+          toastOk(t(I18n, "fail.recDismissed"));
         } else {
-          toastError("No se pudo recargar el proyecto tras descartar las recomendaciones");
+          toastError(t(I18n, "fail.reloadAfterDismissRec"));
         }
       } finally {
         state.setupBusyProjectId = null;

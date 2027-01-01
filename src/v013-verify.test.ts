@@ -690,11 +690,11 @@ test("v0.13 GUI static: diálogo al guardar, confirmación en Ajustes, fallo al 
     actions.indexOf("function handleWriteMemory"),
   );
   assert.match(saveBody, /ConfirmAsync/);
-  assert.match(saveBody, /buildVerifyCommandDialogBody\(savedVerifyCommand\)/);
+  assert.match(saveBody, /buildVerifyCommandDialogBody\(savedVerifyCommand, I18n\)/);
   assert.match(saveBody, /"confirmVerifyCommand"/);
   assert.match(saveBody, /verifyCommand:\s*savedVerifyCommand/);
   assert.match(saveBody, /allowExternalAccessChanged/);
-  assert.match(saveBody, /Dejar pendiente/);
+  assert.match(saveBody, /settings\.verifyPendingLeave/);
 
   const deleteBody = actions.slice(
     actions.indexOf("function handleDeleteAutomation"),
@@ -712,11 +712,11 @@ test("v0.13 GUI static: diálogo al guardar, confirmación en Ajustes, fallo al 
   assert.match(settings, /revokeCrossProjectPermissionsForApp/);
 
   const sections = readGuiFile("settings-sections.ts");
-  assert.match(sections, /Pendiente de confirmación/);
-  assert.match(sections, /Confirmar comando/);
-  assert.match(sections, /Comando guardado: \$\{options\.command\}/);
-  assert.match(sections, /Revocar permisos/);
-  assert.match(sections, /Lectura: \$\{permissions\.read\.join/);
+  assert.match(sections, /settings\.verifyPendingNotice/);
+  assert.match(sections, /settings\.verifyPendingConfirm/);
+  assert.match(sections, /settings\.verifyPendingSaved/);
+  assert.match(sections, /settings\.crossPermsRevoke/);
+  assert.match(sections, /settings\.crossPermsRead/);
 
   const verifyHelper = readGuiFile("settings-verify.ts");
   const confirmPayload = verifyHelper.slice(

@@ -1,8 +1,10 @@
 import { getProp, isProjectSnapshot, unwrapRpc } from "./parsers-common";
+import { t, addLocalized } from "./i18n";
 import type { createRpcBridge, GuiMaps, GuiMutableState } from "./rpc-bridge";
 import type { ListDensity, ProjectSnapshot, ThreadRecord } from "./types";
 
 export interface InitCommandsDeps {
+  I18n: I18nService;
   Layout: LayoutService;
   Toast: ToastService;
   Sessions: SessionsService;
@@ -26,6 +28,7 @@ export interface InitCommandsDeps {
 
 export function registerInitCommands(ctx: WindowContext, deps: InitCommandsDeps): void {
   const {
+    I18n,
     Layout,
     Toast,
     Sessions,
@@ -48,42 +51,42 @@ export function registerInitCommands(ctx: WindowContext, deps: InitCommandsDeps)
   } = deps;
 
   // Commands
-  ctx.AddCommand({ id: "new", title: "Proyectos: Nuevo proyecto", slash: { name: "new-project" }, run: openNewProjectDialog });
-  ctx.AddCommand({
+  addLocalized(I18n.Changed, () => ctx.AddCommand({ id: "new", title: t(I18n, "commands.newProject"), slash: { name: "new-project" }, run: openNewProjectDialog }));
+  addLocalized(I18n.Changed, () => ctx.AddCommand({
     id: "overview",
-    title: "Proyectos: Abrir panel de hilos",
+    title: t(I18n, "commands.openThreadsPanel"),
     bind: "mod+shift+p",
     run: () => { Layout.TogglePanel("overview"); rpc.refreshAll(); },
-  });
-  ctx.AddCommand({
+  }));
+  addLocalized(I18n.Changed, () => ctx.AddCommand({
     id: "mission-control",
-    title: "Proyectos: Abrir Mission Control",
+    title: t(I18n, "commands.openMissionControl"),
     bind: "mod+shift+m",
     run: () => { Layout.TogglePanel("mission-control"); rpc.loadWorkspaceOverview(false); },
-  });
-  ctx.AddCommand({
+  }));
+  addLocalized(I18n.Changed, () => ctx.AddCommand({
     id: "settings",
-    title: "Proyectos: Ajustes del proyecto",
+    title: t(I18n, "commands.projectSettings"),
     run: () => {
       const routedId = Sessions.Routed()?.id;
       const snap = routedId ? maps.snapshotsBySession.get(routedId) : undefined;
-      if (!snap) { Toast.Show({ title: "Abre un proyecto para ver sus ajustes" }); return; }
+      if (!snap) { Toast.Show({ title: t(I18n, "commands.settingsNeedProject") }); return; }
       openProjectSettings(snap);
     },
-  });
-  ctx.AddCommand({
+  }));
+  addLocalized(I18n.Changed, () => ctx.AddCommand({
     id: "new-thread",
-    title: "Proyectos: Nuevo hilo manual",
+    title: t(I18n, "commands.newThread"),
     run: () => {
       const routedId = Sessions.Routed()?.id;
       const snap = routedId ? maps.snapshotsBySession.get(routedId) : undefined;
-      if (!snap) { Toast.Show({ title: "Abre un proyecto para lanzar un hilo" }); return; }
+      if (!snap) { Toast.Show({ title: t(I18n, "commands.newThreadNeedProject") }); return; }
       openNewThreadDialog(snap.project.id);
     },
-  });
-  ctx.AddCommand({
+  }));
+  addLocalized(I18n.Changed, () => ctx.AddCommand({
     id: "next-waiting",
-    title: "Proyectos: Siguiente hilo esperando respuesta",
+    title: t(I18n, "commands.nextWaiting"),
     bind: "mod+alt+w",
     editable: true,
     run: () => {
@@ -110,7 +113,7 @@ export function registerInitCommands(ctx: WindowContext, deps: InitCommandsDeps)
         if (target) { openThreadInPanel(target); focusReplyEditorDeferred(); return; }
       }
       const projectWithWaiting = state.projects.find((p) => p.waitingCount > 0);
-      if (!projectWithWaiting) { Toast.Show({ title: "No hay hilos esperando tu respuesta" }); return; }
+      if (!projectWithWaiting) { Toast.Show({ title: t(I18n, "commands.noWaitingThreads") }); return; }
       task.spawn(async () => {
         const res = await Server.RpcAsync<unknown>("projects", "getProject", { projectID: projectWithWaiting.id });
         if (res.ok) {
@@ -121,13 +124,13 @@ export function registerInitCommands(ctx: WindowContext, deps: InitCommandsDeps)
             if (target) { openThreadInPanel(target); focusReplyEditorDeferred(); return; }
           }
         }
-        Toast.Show({ title: "No hay hilos esperando tu respuesta" });
+        Toast.Show({ title: t(I18n, "commands.noWaitingThreads") });
       });
     },
-  });
-  ctx.AddCommand({
+  }));
+  addLocalized(I18n.Changed, () => ctx.AddCommand({
     id: "focus-search",
-    title: "Proyectos: Buscar en hilos",
+    title: t(I18n, "commands.searchThreads"),
     bind: "mod+alt+f",
     editable: true,
     run: () => {
@@ -142,32 +145,32 @@ export function registerInitCommands(ctx: WindowContext, deps: InitCommandsDeps)
       firePanel();
       task.delay(0.02, () => filterEditor.Focus());
     },
-  });
-  ctx.AddCommand({
+  }));
+  addLocalized(I18n.Changed, () => ctx.AddCommand({
     id: "toggle-subtab",
-    title: "Proyectos: Alternar Chat / Cambios en el hilo",
+    title: t(I18n, "commands.toggleSubtab"),
     bind: "mod+alt+c",
     editable: true,
     run: () => {
       if (!getOpenThreadForActiveProject()) {
-        Toast.Show({ title: "Abre un hilo para alternar entre Chat y Cambios" });
+        Toast.Show({ title: t(I18n, "commands.toggleSubtabNeedThread") });
         return;
       }
       state.threadSubTab = state.threadSubTab === "chat" ? "changes" : "chat";
       Layout.OpenPanel("overview");
       firePanel();
     },
-  });
-  ctx.AddCommand({
+  }));
+  addLocalized(I18n.Changed, () => ctx.AddCommand({
     id: "toggle-density",
-    title: "Proyectos: Alternar densidad cómoda / compacta",
+    title: t(I18n, "commands.toggleDensity"),
     bind: "mod+alt+d",
     editable: true,
     run: () => {
       const next: ListDensity = state.listDensity === "compact" ? "comfortable" : "compact";
       setListDensity(next);
-      Toast.Show({ title: next === "compact" ? "Densidad compacta activada" : "Densidad cómoda activada" });
+      Toast.Show({ title: t(I18n, next === "compact" ? "commands.densityCompact" : "commands.densityComfortable") });
     },
-  });
+  }));
 
 }

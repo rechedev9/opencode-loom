@@ -1,6 +1,7 @@
 import { formatRpcActionError } from "./rpc-failure";
 import { getProp, isProjectSnapshot, unwrapRpc } from "./parsers-common";
 import type { ProjectSnapshot, ProjectsApp } from "./types";
+import { t } from "./i18n.ts";
 
 function snapshotFromRpc(json: unknown): ProjectSnapshot | null {
   const rawSnapshot = getProp(unwrapRpc(json), "snapshot");
@@ -12,14 +13,16 @@ export async function confirmVerifyCommandForApp(
   projectID: string,
   verifyCommand: string,
 ): Promise<boolean> {
+  const { I18n } = app.services;
   try {
     const res = await app.services.Server.RpcAsync<unknown>("projects", "confirmVerifyCommand", {
       projectID,
       verifyCommand,
     });
     if (!res.ok) {
+      const { I18n } = app.services;
       app.services.Toast.Show({
-        title: formatRpcActionError(res, "No se pudo confirmar el comando de verificación"),
+        title: formatRpcActionError(res, t(I18n, "settings.confirmVerifyFail")),
         variant: "error",
       });
       return false;
@@ -27,19 +30,19 @@ export async function confirmVerifyCommandForApp(
     const saved = snapshotFromRpc(res.json);
     if (!saved) {
       app.services.Toast.Show({
-        title: "No se pudo recargar el proyecto tras confirmar el comando",
+        title: t(I18n, "settings.confirmVerifyReloadFail"),
         variant: "error",
       });
       return false;
     }
     app.storeSnapshot(saved);
-    app.services.Toast.Show({ title: "Comando de verificación confirmado", variant: "success" });
+    app.services.Toast.Show({ title: t(I18n, "settings.confirmVerifySuccess"), variant: "success" });
     app.refreshAll();
     app.notifyChanged();
     return true;
   } catch (error) {
     app.services.Toast.Show({
-      title: "No se pudo confirmar el comando de verificación",
+      title: t(I18n, "settings.confirmVerifyFail"),
       description: String(error),
       variant: "error",
     });
@@ -51,6 +54,7 @@ export async function revokeCrossProjectPermissionsForApp(
   app: ProjectsApp,
   projectID: string,
 ): Promise<boolean> {
+  const { I18n } = app.services;
   try {
     const res = await app.services.Server.RpcAsync<unknown>("projects", "updateProject", {
       projectID,
@@ -58,7 +62,7 @@ export async function revokeCrossProjectPermissionsForApp(
     });
     if (!res.ok) {
       app.services.Toast.Show({
-        title: formatRpcActionError(res, "No se pudieron revocar los permisos entre proyectos"),
+        title: formatRpcActionError(res, t(I18n, "settings.revokePermsFail")),
         variant: "error",
       });
       return false;
@@ -66,19 +70,19 @@ export async function revokeCrossProjectPermissionsForApp(
     const saved = snapshotFromRpc(res.json);
     if (!saved) {
       app.services.Toast.Show({
-        title: "No se pudo recargar el proyecto tras revocar los permisos",
+        title: t(I18n, "settings.revokePermsReloadFail"),
         variant: "error",
       });
       return false;
     }
     app.storeSnapshot(saved);
-    app.services.Toast.Show({ title: "Permisos entre proyectos revocados", variant: "success" });
+    app.services.Toast.Show({ title: t(I18n, "settings.revokePermsSuccess"), variant: "success" });
     app.refreshAll();
     app.notifyChanged();
     return true;
   } catch (error) {
     app.services.Toast.Show({
-      title: "No se pudieron revocar los permisos entre proyectos",
+      title: t(I18n, "settings.revokePermsFail"),
       description: String(error),
       variant: "error",
     });

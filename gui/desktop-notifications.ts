@@ -1,6 +1,8 @@
 import { normalizeNotificationSetting, shouldNotifyThreadTransition, shouldSuppressDesktopNotification } from "./notifications";
 import type { GuiMaps, GuiMutableState } from "./rpc-bridge";
 import type { ProjectNotificationSetting, ThreadRecord, ThreadStatus } from "./types";
+import { t } from "./i18n.ts";
+import { displaySubtitle } from "./stored-text.ts";
 
 export interface DesktopNotificationDeps {
   state: GuiMutableState;
@@ -9,12 +11,13 @@ export interface DesktopNotificationDeps {
   Tabs: TabsService;
   Layout: LayoutService;
   Notifications: NotificationsService;
+  I18n: I18nService;
   openThreadInPanel: (thread: ThreadRecord) => void;
   isWindowFocused: () => boolean;
 }
 
 export function createDesktopNotifier(deps: DesktopNotificationDeps) {
-  const { state, maps, Sessions, Tabs, Layout, Notifications, openThreadInPanel, isWindowFocused } = deps;
+  const { state, maps, Sessions, Tabs, Layout, Notifications, I18n, openThreadInPanel, isWindowFocused } = deps;
   const lastCoordinatorNotifyAtBySession = new Map<string, number>();
 
   function getOpenProjectId(): string | null {
@@ -44,8 +47,8 @@ export function createDesktopNotifier(deps: DesktopNotificationDeps) {
     lastCoordinatorNotifyAtBySession.set(sessionId, now);
     Notifications.Notify({
       id: `coordinator-${sessionId}-${now}`,
-      title: `${snap.project.name}: Coordinador`,
-      body: "El Coordinador ha publicado una actualización.",
+      title: t(I18n, "notif.coordinatorTitle", { name: snap.project.name }),
+      body: t(I18n, "notif.coordinatorBody"),
       sessionId,
       variant: "default",
       sound: true,
@@ -75,10 +78,10 @@ export function createDesktopNotifier(deps: DesktopNotificationDeps) {
 
     Notifications.Notify({
       id: `thread-${thread.id}-${thread.status}-${thread.updatedAt}`,
-      title: becameWaiting ? `${projectName}: ${thread.title}` : `${thread.title} completado`,
+      title: becameWaiting ? `${projectName}: ${thread.title}` : t(I18n, "notif.threadCompleted", { title: thread.title }),
       body: becameWaiting
-        ? thread.waitingReason ?? thread.subtitle ?? "Esperando tu respuesta"
-        : thread.subtitle || "El hilo ha terminado su tarea.",
+        ? displaySubtitle(thread.waitingReason ?? thread.subtitle, I18n) || t(I18n, "notif.waitingFallback")
+        : displaySubtitle(thread.subtitle, I18n) || t(I18n, "notif.finishedFallback"),
       sessionId: coordinatorSessionID,
       variant: "default",
       sound: true,

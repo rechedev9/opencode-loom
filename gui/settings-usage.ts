@@ -1,4 +1,5 @@
 import { formatTokens } from "./format";
+import { t, type Translator } from "./i18n.ts";
 import type { ProjectSnapshot, ProjectUsageSummary } from "./types";
 
 function shortenChartLabel(label: string, maxLen = 18): string {
@@ -10,6 +11,7 @@ function shortenChartLabel(label: string, maxLen = 18): string {
 export function buildUsageChartData(
   usage: ProjectUsageSummary,
   snap: ProjectSnapshot,
+  translator?: Translator,
 ): { labels: string[]; values: number[]; tierSummary: string } {
   const tierByThreadId = new Map<string, string>();
   for (const thread of snap.threads) {
@@ -21,7 +23,7 @@ export function buildUsageChartData(
   const tokensByTier: Record<string, number> = { fast: 0, standard: 0, heavy: 0 };
 
   if (usage.coordinatorTokens > 0) {
-    labels.push("Coordinador");
+    labels.push(translator ? t(translator, "ctx.coordinator") : "Coordinador");
     values.push(Math.max(0, Math.round(usage.coordinatorTokens)));
   }
 
@@ -43,9 +45,9 @@ export function buildUsageChartData(
   }
 
   const tierParts: string[] = [];
-  if ((tokensByTier.fast ?? 0) > 0) tierParts.push(`fast: ${formatTokens(tokensByTier.fast ?? 0)}`);
-  if ((tokensByTier.standard ?? 0) > 0) tierParts.push(`standard: ${formatTokens(tokensByTier.standard ?? 0)}`);
-  if ((tokensByTier.heavy ?? 0) > 0) tierParts.push(`heavy: ${formatTokens(tokensByTier.heavy ?? 0)}`);
+  if ((tokensByTier.fast ?? 0) > 0) tierParts.push(`fast: ${formatTokens(tokensByTier.fast ?? 0, translator)}`);
+  if ((tokensByTier.standard ?? 0) > 0) tierParts.push(`standard: ${formatTokens(tokensByTier.standard ?? 0, translator)}`);
+  if ((tokensByTier.heavy ?? 0) > 0) tierParts.push(`heavy: ${formatTokens(tokensByTier.heavy ?? 0, translator)}`);
 
   return { labels, values, tierSummary: tierParts.join(" · ") };
 }

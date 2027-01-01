@@ -49,6 +49,7 @@ export default plugin.defineWindow((ctx) => {
   const Diff = ctx.GetService("Diff");
   const Workspace = ctx.GetService("Workspace");
   const System = ctx.GetService("System");
+  const I18n = ctx.GetService("I18n");
 
   const changed = ctx.CreateSignal<[]>();
   const sidebarSignal = ctx.CreateSignal<[]>();
@@ -68,6 +69,9 @@ export default plugin.defineWindow((ctx) => {
   const fireLive = () => { liveSignal.Fire(); };
   const fireMissionControl = () => { missionControlSignal.Fire(); };
   const fireAllUi = () => { sidebarSignal.Fire(); panelSignal.Fire(); changed.Fire(); };
+  // Drawn UI redraws on its own when the interface language changes; this
+  // re-fires our signals so memoized regions and dialog state repaint too.
+  I18n.Changed.Connect(() => { fireAllUi(); });
 
   const UI_PREFS_FILE = "ui-prefs.json";
 
@@ -254,6 +258,7 @@ export default plugin.defineWindow((ctx) => {
     Tabs,
     Layout,
     Notifications,
+    I18n,
     openThreadInPanel,
     isWindowFocused: () => windowFocused,
   });
@@ -351,6 +356,7 @@ export default plugin.defineWindow((ctx) => {
     maps,
     App,
     Sessions,
+    I18n,
     fireSidebar,
     firePanel,
     fireLive,
@@ -364,9 +370,11 @@ export default plugin.defineWindow((ctx) => {
     ensureLiveElapsedTicker,
     updateAppBadge,
   } = patches;
+  // Session list badges are host state, not drawn UI: set them again in the new language.
+  I18n.Changed.Connect(() => { updateAppBadge(); });
 
   const rpc = createRpcBridge({
-    services: { Server, Sessions, Tabs, Layout, Dialog, Toast, Menu, Links, Models, Workspace, System },
+    services: { Server, Sessions, Tabs, Layout, Dialog, Toast, Menu, Links, Models, Workspace, System, I18n },
     editors: {
       replyEditor,
       newThreadTitleEditor,
@@ -546,7 +554,7 @@ export default plugin.defineWindow((ctx) => {
   const app: ProjectsApp = {
     getSidebarVersion: () => sidebarSignal.Version(),
     services: {
-      Server, Sessions, Tabs, Layout, Dialog, Toast, Menu, Links, Models, App, Notifications, Diff, Workspace, System,
+      Server, Sessions, Tabs, Layout, Dialog, Toast, Menu, Links, Models, App, Notifications, Diff, Workspace, System, I18n,
     },
     editors: {
       filterEditor, replyEditor, nameEditor, goalEditor, directoryEditor, instructionsEditor,
@@ -711,7 +719,7 @@ export default plugin.defineWindow((ctx) => {
   const quota = createQuotaController(Server, () => { quotaSignal.Fire(); }, () => {
     const panelState = Layout.PanelState("quota");
     return panelState === "visible" || panelState === "selected";
-  });
+  }, I18n);
   ctx.Disposing.Connect(() => {
     quota.dispose();
     initEvents.cancelPendingRefresh();
@@ -722,6 +730,7 @@ export default plugin.defineWindow((ctx) => {
   });
 
   registerInitCommands(ctx, {
+    I18n,
     Layout,
     Toast,
     Sessions,
@@ -744,7 +753,7 @@ export default plugin.defineWindow((ctx) => {
   });
   // Register modular dialogs, menus & slots
   registerProjectDialogsAndMenus(ctx, {
-    services: { Server, Sessions, Tabs, Layout, Dialog, Toast, Models },
+    services: { Server, Sessions, Tabs, Layout, Dialog, Toast, Models, I18n },
     editors: { nameEditor, goalEditor, directoryEditor, instructionsEditor },
     changed,
     state,
@@ -763,12 +772,13 @@ export default plugin.defineWindow((ctx) => {
     ...createSettingsDialogAccessors(state, () => changed.Fire()),
   });
   registerProjectRowMenu(ctx, app);
-  registerQuotaUi(ctx, { controller: quota, signal: quotaSignal, Sessions, Layout, Dialog });
+  registerQuotaUi(ctx, { I18n, controller: quota, signal: quotaSignal, Sessions, Layout, Dialog });
   registerHomeProjectsSlot(ctx, { app, sidebarSignal, openMissionControl });
   registerProjectHeaderSlot(ctx, app);
   registerMessageFooterSlot(ctx, app);
 
   registerInitSlots(ctx, {
+    I18n,
     state,
     maps,
     sidebarSignal,

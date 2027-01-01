@@ -869,7 +869,7 @@ test("P4/P5 wiring: rpc-bridge diffs timelines, bills only the open thread and c
   assert.ok(!refreshSlice.includes("signals.all()"), "refreshAll must not fire signals.all()");
   // F's revoked-permission handling still escalates with signals.all().
   assert.ok(bridgeSrc.includes("if (isRpcPermissionRevoked(res))"), "revoked permission handling must stay");
-  assert.ok(bridgeSrc.includes("formatRpcBlockedMessage(res)"));
+  assert.ok(bridgeSrc.includes("formatRpcBlockedMessage(res, I18n)"));
   assert.ok(bridgeSrc.includes("signals.all()"));
   assert.ok(!bridgeSrc.includes('thread.status === "waiting_on_you"'), "refreshAll must not sweep waiting timelines");
   assert.ok(bridgeSrc.includes("createRefreshGate()"));

@@ -1,11 +1,12 @@
 import ui from "@opencode/ui";
-import { PROJECT_COLOR_CHOICES, PROJECT_ICON_CHOICES, getProjectFolderColor } from "./constants";
+import { getProjectFolderColor, projectColorChoices, projectIconChoices } from "./constants";
+import { t, localeId, type Translator } from "./i18n.ts";
 import type { ProjectsApp } from "./types";
 
 export function resolveProjectIcon(icon: string | undefined): BuiltinIconName {
   const trimmed = icon?.trim();
   if (trimmed) {
-    for (const choice of PROJECT_ICON_CHOICES) {
+    for (const choice of projectIconChoices()) {
       if (choice.icon === trimmed) return choice.icon;
     }
   }
@@ -15,7 +16,7 @@ export function resolveProjectIcon(icon: string | undefined): BuiltinIconName {
 export function resolveProjectColor(color: string | undefined, name: string): SemanticToken {
   const trimmed = color?.trim();
   if (trimmed) {
-    for (const choice of PROJECT_COLOR_CHOICES) {
+    for (const choice of projectColorChoices()) {
       if (choice.color === trimmed) return choice.color;
     }
   }
@@ -32,6 +33,7 @@ export function renderProjectAppearancePicker(
     onSelectIcon: (icon: BuiltinIconName) => void;
     onSelectColor: (color: SemanticToken) => void;
   },
+  translator?: Translator,
 ): UiNode {
   const previewIcon = resolveProjectIcon(opts.selectedIcon);
   const previewColor = resolveProjectColor(opts.selectedColor, opts.projectName || "proyecto");
@@ -40,10 +42,10 @@ export function renderProjectAppearancePicker(
     ui.row({ w: "full", align: "center", justify: "between", gap: 8, wrap: true }, [
       ui.row({ align: "center", gap: 6 }, [
         ui.icon(previewIcon, { size: 14, color: previewColor, shrink: false }),
-        ui.text("Icono y color", { size: 12, weight: "medium", color: "text-strong" }),
+        ui.text(translator ? t(translator, "sidebar.iconAndColor") : "Icono y color", { size: 12, weight: "medium", color: "text-strong" }),
       ]),
       ui.row({ align: "center", gap: 5, shrink: false }, [
-        ...PROJECT_COLOR_CHOICES.map((choice) => {
+        ...projectColorChoices(translator).map((choice) => {
           const isSelected = opts.selectedColor === choice.color;
           return ui.box({
             key: `${opts.keyPrefix}-color-${choice.color}`,
@@ -55,14 +57,14 @@ export function renderProjectAppearancePicker(
             borderWidth: isSelected ? 2 : 1,
             cursor: "pointer",
             help: choice.label,
-            label: `Color ${choice.label}`,
+            label: translator ? t(translator, "sidebar.colorLabel", { label: choice.label }) : `Color ${choice.label}`,
             onPress: view.Handler(() => opts.onSelectColor(choice.color)),
           });
         }),
       ]),
     ]),
     ui.row({ w: "full", align: "center", gap: 3, wrap: true }, [
-      ...PROJECT_ICON_CHOICES.map((choice) => {
+      ...projectIconChoices(translator).map((choice) => {
         const isSelected = previewIcon === choice.icon;
         return ui.iconButton({
           key: `${opts.keyPrefix}-icon-${choice.icon}`,
@@ -79,7 +81,7 @@ export function renderProjectAppearancePicker(
 }
 
 export function registerProjectHeaderSlot(ctx: WindowContext, app: ProjectsApp): void {
-  const { Layout, Tabs } = app.services;
+  const { Layout, Tabs, I18n } = app.services;
 
   ctx.AddSlot({
     id: "project-header",
@@ -96,7 +98,7 @@ export function registerProjectHeaderSlot(ctx: WindowContext, app: ProjectsApp):
 
       return view.Memo(
         "project-header",
-        `${props.sessionId}:${props.compact ? 1 : 0}:${folderIcon}:${folderColor}:${snap.project.name}:${snap.project.paused ? 1 : 0}`,
+        `${props.sessionId}:${props.compact ? 1 : 0}:${folderIcon}:${folderColor}:${snap.project.name}:${snap.project.paused ? 1 : 0}:${localeId(I18n)}`,
         () =>
           ui.row({ align: "center", gap: 4, shrink: false }, [
             ui.row(
@@ -108,7 +110,7 @@ export function registerProjectHeaderSlot(ctx: WindowContext, app: ProjectsApp):
                 radius: 5,
                 hover: "surface-hover",
                 cursor: "pointer",
-                help: "Abrir panel de hilos del proyecto",
+                help: t(I18n, "sidebar.openPanelHelp"),
                 onPress: view.Handler(() => Layout.TogglePanel("overview")),
               },
               [
@@ -122,7 +124,7 @@ export function registerProjectHeaderSlot(ctx: WindowContext, app: ProjectsApp):
                   maxW: props.compact ? 120 : 200,
                 }),
                 ...(snap.project.paused
-                  ? [ui.badge({ text: "Pausado", variant: "subtle" })]
+                  ? [ui.badge({ text: t(I18n, "sidebar.pausedBadge"), variant: "subtle" })]
                   : []),
               ],
             ),
@@ -130,17 +132,17 @@ export function registerProjectHeaderSlot(ctx: WindowContext, app: ProjectsApp):
               icon: "settings-gear",
               size: "small",
               variant: "ghost",
-              label: "Ajustes",
-              help: "Ajustes del proyecto",
+              label: t(I18n, "sidebar.settings"),
+              help: t(I18n, "sidebar.settingsHelp"),
               onPress: view.Handler(() => app.openProjectSettings(snap)),
             }),
             ...(isWorker
               ? [
                   ui.button({
-                    text: "← Coordinador",
+                    text: t(I18n, "sidebar.coordinator"),
                     size: "small",
                     variant: "ghost-muted",
-                    help: "Volver al chat del coordinador",
+                    help: t(I18n, "sidebar.backToCoordinator"),
                     onPress: view.Handler(() => {
                       Tabs.Open({ sessionId: snap.project.coordinatorSessionID, focus: true });
                       Layout.OpenPanel("overview");

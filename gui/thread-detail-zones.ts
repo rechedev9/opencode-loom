@@ -2,7 +2,9 @@ import ui from "@opencode/ui";
 import { LABEL_MUTED, TEXT_HINT } from "./constants";
 import { renderChecklistCard, renderCollisionsBanner, renderFormCard, renderPermissionCard } from "./thread-cards";
 import { formatCountdown, formatElapsedTime, formatRelativeTime, formatSnoozedUntilLabel } from "./format";
+import { t } from "./i18n";
 import type { PendingFormInfo, PendingPermission, ProjectSnapshot, ProjectsApp, ThreadRecord, ThreadTimelineState, ThreadViewActions } from "./types";
+import { displaySubtitle } from "./stored-text";
 
 export interface DetailZonesContext {
   unsnoozeBusy: boolean;
@@ -26,6 +28,7 @@ export interface DetailZonesContext {
 
 export function renderDetailBanners(ctx: DetailZonesContext): UiNode | null {
   const { view, app, snap, thread, sessionId, callbacks, timeline, combinedPermissions, combinedForms, hasStreamingText, streamingText, dayTimeLabel, activeLabel, elapsedSince, queuedLabel } = ctx;
+  const { I18n } = app.services;
     const nodes: UiNode[] = [];
     if (
       thread.status === "waiting_on_you" &&
@@ -50,7 +53,7 @@ export function renderDetailBanners(ctx: DetailZonesContext): UiNode | null {
           },
           [
             ui.icon("circle-exclamation", { size: 12, tone: "warning" }),
-            ui.text(thread.waitingReason, {
+            ui.text(displaySubtitle(thread.waitingReason, I18n), {
               size: 11,
               color: "text-strong",
               wrap: true,
@@ -84,7 +87,7 @@ export function renderDetailBanners(ctx: DetailZonesContext): UiNode | null {
           [
             ui.icon("clock", { size: 12, tone: "warning", shrink: false }),
             ui.text(
-              `Esperando reset de cuota... (${formatCountdown(thread.rateLimitedUntil)})`,
+              t(I18n, "list.waitingQuotaReset", { countdown: formatCountdown(thread.rateLimitedUntil, I18n) }),
               {
                 size: 11,
                 color: "status-warning",
@@ -119,7 +122,7 @@ export function renderDetailBanners(ctx: DetailZonesContext): UiNode | null {
             ui.row({ align: "center", gap: 6, grow: 1, shrink: true, minW: 0 }, [
               ui.icon("clock", { size: 12, color: "icon-weak", shrink: false }),
               ui.col({ grow: 1, shrink: true, minW: 0, gap: 1 }, [
-                ui.text(formatSnoozedUntilLabel(thread.snoozedUntil), {
+                ui.text(formatSnoozedUntilLabel(thread.snoozedUntil, I18n), {
                   size: 11,
                   weight: "medium",
                   color: "text-strong",
@@ -137,7 +140,7 @@ export function renderDetailBanners(ctx: DetailZonesContext): UiNode | null {
               ]),
             ]),
             ui.button({
-              text: ctx.unsnoozeBusy ? "Despertando..." : "Despertar ahora",
+              text: ctx.unsnoozeBusy ? t(I18n, "detail.wakingUp") : t(I18n, "detail.unsnooze"),
               size: "small",
               variant: "outline",
               disabled: ctx.unsnoozeBusy,
@@ -185,7 +188,7 @@ export function renderDetailBanners(ctx: DetailZonesContext): UiNode | null {
       );
     }
     if (timeline.todos.length > 0) {
-      nodes.push(renderChecklistCard(timeline.todos));
+      nodes.push(renderChecklistCard(timeline.todos, I18n));
     }
     if (nodes.length === 0) return null;
     return ui.col({ w: "full", gap: 10 }, nodes);
@@ -193,7 +196,7 @@ export function renderDetailBanners(ctx: DetailZonesContext): UiNode | null {
 
 export function renderDetailMessages(ctx: DetailZonesContext): UiNode {
   const { view, app, snap, thread, sessionId, callbacks, timeline, combinedPermissions, combinedForms, hasStreamingText, streamingText, dayTimeLabel, activeLabel, elapsedSince, queuedLabel } = ctx;
-  const { System, Toast } = app.services;
+  const { System, Toast, I18n } = app.services;
     const timelineNodes: UiNode[] = [];
     if (dayTimeLabel && (timeline.messages.length > 0 || thread.lastReportedSummary || hasStreamingText)) {
       timelineNodes.push(
@@ -237,10 +240,10 @@ export function renderDetailMessages(ctx: DetailZonesContext): UiNode {
               },
               [
                 ui.row({ w: "full", align: "center", justify: "between" }, [
-                  ui.text("Tú", { size: 11, weight: "semibold", color: "text-muted" }),
+                  ui.text(t(I18n, "detail.you"), { size: 11, weight: "semibold", color: "text-muted" }),
                   ...(msg.createdAt
                     ? [
-                        ui.text(formatRelativeTime(msg.createdAt), {
+                        ui.text(formatRelativeTime(msg.createdAt, I18n), {
                           size: 10,
                           color: "text-weaker",
                           tabular: true,
@@ -297,11 +300,11 @@ export function renderDetailMessages(ctx: DetailZonesContext): UiNode {
                           icon: "copy",
                           size: "small",
                           variant: "ghost",
-                          label: "Copiar respuesta",
-                          help: "Copiar respuesta",
+                          label: t(I18n, "detail.copyReply"),
+                          help: t(I18n, "detail.copyReply"),
                           onPress: view.Handler(() => {
                             System.CopyText(messageText);
-                            Toast.Info("Respuesta copiada");
+                            Toast.Info(t(I18n, "detail.replyCopied"));
                           }),
                         }),
                       ],
@@ -317,7 +320,7 @@ export function renderDetailMessages(ctx: DetailZonesContext): UiNode {
         timelineNodes.push(
           ui.row({ w: "full", align: "center", gap: 8, py: 6 }, [
             ui.loader({ size: 12 }),
-            ui.text("Cargando conversación...", TEXT_HINT),
+            ui.text(t(I18n, "detail.loadingConversation"), TEXT_HINT),
           ]),
         );
       }
@@ -341,7 +344,7 @@ export function renderDetailMessages(ctx: DetailZonesContext): UiNode {
               borderWidth: 1,
             },
             [
-              ui.text("Último resumen", LABEL_MUTED),
+              ui.text(t(I18n, "detail.lastSummary"), LABEL_MUTED),
               ui.markdown({
                 source: thread.lastReportedSummary,
                 size: 12,
@@ -366,8 +369,8 @@ export function renderDetailMessages(ctx: DetailZonesContext): UiNode {
               borderWidth: 1,
             },
             [
-              ui.text("Objetivo del hilo", LABEL_MUTED),
-              ui.text(thread.goal || "Sin mensajes recientes todavía.", {
+              ui.text(t(I18n, "detail.threadGoal"), LABEL_MUTED),
+              ui.text(thread.goal || t(I18n, "detail.noRecentMessages"), {
                 size: 12,
                 color: "text-weak",
                 wrap: true,
@@ -383,6 +386,7 @@ export function renderDetailMessages(ctx: DetailZonesContext): UiNode {
 
 export function renderDetailStreaming(ctx: DetailZonesContext): UiNode | null {
   const { view, app, snap, thread, sessionId, callbacks, timeline, combinedPermissions, combinedForms, hasStreamingText, streamingText, dayTimeLabel, activeLabel, elapsedSince, queuedLabel } = ctx;
+  const { I18n } = app.services;
     if (!hasStreamingText) return null;
     return ui.col({ key: `streaming-${thread.id}`, w: "full", gap: 4, py: 2 }, [
       ui.markdown({
@@ -397,6 +401,7 @@ export function renderDetailStreaming(ctx: DetailZonesContext): UiNode | null {
 
 export function renderDetailCards(ctx: DetailZonesContext): UiNode | null {
   const { view, app, snap, thread, sessionId, callbacks, timeline, combinedPermissions, combinedForms, hasStreamingText, streamingText, dayTimeLabel, activeLabel, elapsedSince, queuedLabel } = ctx;
+  const { I18n } = app.services;
     if (combinedPermissions.length === 0 && combinedForms.length === 0) return null;
     return ui.col({ w: "full", gap: 10 }, [
       ...combinedPermissions.map((perm) =>
@@ -410,6 +415,7 @@ export function renderDetailCards(ctx: DetailZonesContext): UiNode | null {
 
 export function renderDetailLive(ctx: DetailZonesContext): UiNode | null {
   const { view, app, snap, thread, sessionId, callbacks, timeline, combinedPermissions, combinedForms, hasStreamingText, streamingText, dayTimeLabel, activeLabel, elapsedSince, queuedLabel } = ctx;
+  const { I18n } = app.services;
     if (thread.status !== "working") return null;
     return ui.row(
       {
@@ -436,7 +442,7 @@ export function renderDetailLive(ctx: DetailZonesContext): UiNode | null {
             minW: 0,
           }),
         ]),
-        ui.text(formatElapsedTime(elapsedSince), {
+        ui.text(formatElapsedTime(elapsedSince, I18n), {
           size: 11,
           color: "text-weaker",
           tabular: true,

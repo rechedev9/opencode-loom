@@ -1,5 +1,6 @@
 import ui from "@opencode/ui";
 import { LABEL_MUTED } from "./constants";
+import { t, type Translator } from "./i18n";
 import type {
   FileCollisionWarning,
   PendingFormInfo,
@@ -17,7 +18,8 @@ export function renderCollisionsBanner(
   snap: ProjectSnapshot,
   thread: ThreadRecord,
   callbacks?: ThreadViewActions,
-): UiNode {
+ ): UiNode {
+  const { I18n } = app.services;
   const collisions: FileCollisionWarning[] = thread.collisions ?? [];
   const primary = collisions[0];
   const rivalThread = primary
@@ -43,8 +45,8 @@ export function renderCollisionsBanner(
         ui.icon("warning", { size: 12, tone: "warning", shrink: false }),
         ui.text(
           collisions.length === 1
-            ? "Colisión de archivo detectada"
-            : `${collisions.length} colisiones de archivos detectadas`,
+            ? t(I18n, "cards.collisionOne")
+            : t(I18n, "cards.collisionMany", { count: collisions.length }),
           {
             size: 11,
             weight: "semibold",
@@ -87,7 +89,7 @@ export function renderCollisionsBanner(
         ? [
             ui.row({ w: "full", align: "center", gap: 4, pt: 2, wrap: true }, [
               ui.button({
-                text: "Esperar al hermano",
+                text: t(I18n, "cards.waitSibling"),
                 icon: "clock",
                 size: "small",
                 variant: "outline",
@@ -98,7 +100,7 @@ export function renderCollisionsBanner(
                 }),
               }),
               ui.button({
-                text: "Aislar en worktree",
+                text: t(I18n, "cards.isolateWorktree"),
                 icon: "branch",
                 size: "small",
                 variant: "outline",
@@ -109,14 +111,14 @@ export function renderCollisionsBanner(
                 }),
               }),
               ui.button({
-                text: "Abrir rival",
+                text: t(I18n, "cards.openRival"),
                 icon: "square-arrow-top-right",
                 size: "small",
                 variant: "ghost",
                 disabled: !rivalThread,
                 help: rivalThread
-                  ? `Abrir "${rivalThread.title}"`
-                  : "El hilo rival ya no está en este proyecto",
+                  ? t(I18n, "cards.openRivalTitle", { title: rivalThread.title })
+                  : t(I18n, "cards.rivalGone"),
                 onPress: view.Handler(() => {
                   if (rivalThread) {
                     app.openThreadInPanel(rivalThread);
@@ -124,7 +126,7 @@ export function renderCollisionsBanner(
                 }),
               }),
               ui.button({
-                text: "Ignorar",
+                text: t(I18n, "cards.ignore"),
                 size: "small",
                 variant: "ghost-muted",
                 onPress: view.Handler(() => {
@@ -147,7 +149,8 @@ export function renderPermissionCard(
   perm: PendingPermission,
   sessionId: string,
   compact: boolean,
-): UiNode {
+ ): UiNode {
+  const { I18n } = app.services;
   const busy = app.pendingPermissionBusy.has(perm.requestID);
   return ui.frame(
     {
@@ -188,7 +191,7 @@ export function renderPermissionCard(
         : []),
       ui.row({ w: "full", align: "center", gap: 6 }, [
         ui.button({
-          text: busy ? "Aprobando..." : "Aprobar",
+          text: busy ? t(I18n, "cards.approving") : t(I18n, "cards.approve"),
           icon: "check",
           size: "small",
           variant: "primary",
@@ -199,7 +202,7 @@ export function renderPermissionCard(
           ),
         }),
         ui.button({
-          text: busy ? "Denegando..." : "Denegar",
+          text: busy ? t(I18n, "cards.denying") : t(I18n, "cards.deny"),
           icon: "close",
           size: "small",
           variant: "ghost",
@@ -224,7 +227,8 @@ export function renderFormCard(
   sessionId: string,
   compact: boolean,
   callbacks?: ThreadViewActions,
-): UiNode {
+ ): UiNode {
+  const { I18n } = app.services;
   const onReplyForm = callbacks?.onReplyForm ?? app.onReplyForm;
   const options = form.options ?? [];
   const fieldKey = form.fieldKey ?? "answer";
@@ -234,7 +238,7 @@ export function renderFormCard(
     if (onReplyForm) {
       onReplyForm(threadID, form.formID, answer, sessionId);
     } else {
-      app.services.Toast.Show({ title: "No se pudo enviar la respuesta", variant: "error" });
+      app.services.Toast.Show({ title: t(I18n, "cards.replySendFailed"), variant: "error" });
     }
   };
 
@@ -298,7 +302,8 @@ export function renderFormCard(
   );
 }
 
-export function renderChecklistCard(todos: TimelineTodo[]): UiNode {
+export function renderChecklistCard(todos: TimelineTodo[], translator?: Translator): UiNode {
+  const I18n = translator;
   const completedCount = todos.filter((item) => item.status === "completed").length;
   const totalCount = todos.length;
   return ui.frame(
@@ -318,7 +323,7 @@ export function renderChecklistCard(todos: TimelineTodo[]): UiNode {
       ui.row({ w: "full", align: "center", justify: "between", gap: 6 }, [
         ui.row({ align: "center", gap: 5 }, [
           ui.icon("checklist", { size: 12, color: "icon-weak" }),
-          ui.text("Pasos", LABEL_MUTED),
+          ui.text(I18n ? t(I18n, "cards.steps") : "Pasos", LABEL_MUTED),
         ]),
         ui.text(`${completedCount}/${totalCount}`, {
           size: 11,

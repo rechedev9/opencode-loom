@@ -1,5 +1,6 @@
 import ui from "@opencode/ui";
 import { getArray, getNumber, getString } from "./parsers-common";
+import { t, type Translator } from "./i18n.ts";
 import type {
   CrossProjectApprovalInfo,
   CrossProjectApprovalKind,
@@ -44,10 +45,10 @@ export function parsePendingCrossProjectApprovals(rawProject: unknown): CrossPro
   return approvals;
 }
 
-function approvalTitle(approval: CrossProjectApprovalInfo): string {
-  if (approval.kind === "message") return `Mensaje para ${approval.targetProjectName}`;
-  if (approval.kind === "read") return `Lectura de ${approval.targetProjectName}`;
-  return `Acción en ${approval.targetProjectName}`;
+function approvalTitle(approval: CrossProjectApprovalInfo, translator: Translator): string {
+  if (approval.kind === "message") return t(translator, "cross.titleMessage", { name: approval.targetProjectName });
+  if (approval.kind === "read") return t(translator, "cross.titleRead", { name: approval.targetProjectName });
+  return t(translator, "cross.titleAction", { name: approval.targetProjectName });
 }
 
 function approvalIcon(approval: CrossProjectApprovalInfo): BuiltinIconName {
@@ -56,36 +57,36 @@ function approvalIcon(approval: CrossProjectApprovalInfo): BuiltinIconName {
   return "shield";
 }
 
-function manageActionLabel(action: string | undefined): string {
-  if (action === "stop") return "detener";
-  if (action === "rename") return "renombrar";
-  if (action === "resolve") return "resolver";
-  if (action === "reopen") return "reabrir";
-  return "gestionar";
+function manageActionLabel(action: string | undefined, translator: Translator): string {
+  if (action === "stop") return t(translator, "cross.action.stop");
+  if (action === "rename") return t(translator, "cross.action.rename");
+  if (action === "resolve") return t(translator, "cross.action.resolve");
+  if (action === "reopen") return t(translator, "cross.action.reopen");
+  return t(translator, "cross.action.manage");
 }
 
 // Describes exactly what "always" persists: one origin, one target and one kind of
 // permission. The manage permission covers every manage action, not only this one.
-function alwaysScopeHelp(approval: CrossProjectApprovalInfo): string {
+function alwaysScopeHelp(approval: CrossProjectApprovalInfo, translator: Translator): string {
   const scope =
     approval.kind === "message"
-      ? "enviar mensajes"
+      ? t(translator, "cross.scopeMessage")
       : approval.kind === "read"
-        ? "leer"
-        : "gestionar hilos (detener, renombrar, resolver y reabrir)";
-  return `"Permitir siempre" autoriza solo a "${approval.sourceProjectName}" a ${scope} en "${approval.targetProjectName}", sin volver a preguntar.`;
+        ? t(translator, "cross.scopeRead")
+        : t(translator, "cross.scopeManage");
+  return t(translator, "cross.scopeHelp", { source: approval.sourceProjectName, target: approval.targetProjectName, scope });
 }
 
-function approvalBody(approval: CrossProjectApprovalInfo): string {
+function approvalBody(approval: CrossProjectApprovalInfo, translator: Translator): string {
   if (approval.kind === "message") {
     return approval.message ?? "";
   }
   if (approval.kind === "read") {
-    return `El coordinador de "${approval.sourceProjectName}" quiere leer el resumen de "${approval.targetProjectName}" (objetivo, instrucciones, memoria, hilos y artefactos).`;
+    return t(translator, "cross.readBody", { source: approval.sourceProjectName, target: approval.targetProjectName });
   }
-  const threadLabel = approval.threadTitle ?? approval.threadID ?? "hilo";
+  const threadLabel = approval.threadTitle ?? approval.threadID ?? t(translator, "cross.threadFallback");
   const renameSuffix = approval.newTitle ? ` → "${approval.newTitle}"` : "";
-  return `El coordinador de "${approval.sourceProjectName}" quiere ${manageActionLabel(approval.action)} el hilo "${threadLabel}"${renameSuffix} en "${approval.targetProjectName}".`;
+  return t(translator, "cross.manageBody", { source: approval.sourceProjectName, action: manageActionLabel(approval.action, translator), thread: threadLabel, suffix: renameSuffix, target: approval.targetProjectName });
 }
 
 export function renderCrossApprovalCard(
@@ -94,8 +95,9 @@ export function renderCrossApprovalCard(
   approval: CrossProjectApprovalInfo,
   sessionId: string,
 ): UiNode {
+  const { I18n } = app.services;
   const busy = app.pendingPermissionBusy.has(approval.id);
-  const body = approvalBody(approval);
+  const body = approvalBody(approval, I18n);
   return ui.frame(
     {
       key: `cross-approval-${approval.id}`,
@@ -112,7 +114,7 @@ export function renderCrossApprovalCard(
     [
       ui.row({ w: "full", align: "center", gap: 6 }, [
         ui.icon(approvalIcon(approval), { size: 12, tone: "warning", shrink: false }),
-        ui.text(approvalTitle(approval), {
+        ui.text(approvalTitle(approval, I18n), {
           size: 11,
           weight: "semibold",
           color: "text-strong",
@@ -123,7 +125,7 @@ export function renderCrossApprovalCard(
           minW: 0,
         }),
       ]),
-      ui.text(`De: ${approval.sourceProjectName} · Destino: ${approval.targetProjectName}`, {
+      ui.text(t(I18n, "cross.fromTo", { source: approval.sourceProjectName, target: approval.targetProjectName }), {
         size: 10,
         color: "text-weak",
         noWrap: true,
@@ -142,7 +144,7 @@ export function renderCrossApprovalCard(
       ui.row({ w: "full", align: "center", gap: 4, wrap: true }, [
         ui.button({
           key: `cross-approval-once-${approval.id}`,
-          text: busy ? "..." : "Permitir una vez",
+          text: busy ? "..." : t(I18n, "cross.allowOnce"),
           icon: "check",
           size: "small",
           variant: "primary",
@@ -153,7 +155,7 @@ export function renderCrossApprovalCard(
         }),
         ui.button({
           key: `cross-approval-always-${approval.id}`,
-          text: "Permitir siempre",
+          text: t(I18n, "cross.allowAlways"),
           icon: "check",
           size: "small",
           variant: "outline",
@@ -164,7 +166,7 @@ export function renderCrossApprovalCard(
         }),
         ui.button({
           key: `cross-approval-deny-${approval.id}`,
-          text: "Denegar",
+          text: t(I18n, "cross.deny"),
           icon: "close",
           size: "small",
           variant: "ghost",
@@ -174,7 +176,7 @@ export function renderCrossApprovalCard(
           ),
         }),
       ]),
-      ui.text(alwaysScopeHelp(approval), {
+      ui.text(alwaysScopeHelp(approval, I18n), {
         size: 10,
         color: "text-weak",
         wrap: true,

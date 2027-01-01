@@ -1,3 +1,5 @@
+import { t, type Translator } from "./i18n.ts";
+
 /** Pure option lists behind the provider, model and effort dropdowns. */
 
 export interface CatalogModel {
@@ -41,17 +43,17 @@ export interface ModelRefParts {
   readonly effort: string;
 }
 
-const EFFORT_LABELS: Record<string, string> = {
-  none: "Ninguno",
-  minimal: "Mínimo",
-  low: "Bajo",
-  medium: "Medio",
-  high: "Alto",
-  xhigh: "Muy alto",
-  max: "Máximo",
-};
-
-export function effortLabel(effort: string): string {
+export function effortLabel(effort: string, translator?: Translator): string {
+  if (translator) return t(translator, `effort.${effort}`) === `effort.${effort}` ? effort : t(translator, `effort.${effort}`);
+  const EFFORT_LABELS: Record<string, string> = {
+    none: "Ninguno",
+    minimal: "Mínimo",
+    low: "Bajo",
+    medium: "Medio",
+    high: "Alto",
+    xhigh: "Muy alto",
+    max: "Máximo",
+  };
   return EFFORT_LABELS[effort] ?? effort;
 }
 
@@ -75,38 +77,40 @@ function byLabel(a: ModelOption, b: ModelOption): number {
 }
 
 /** Keeps a saved value that the catalog no longer lists, so it stays visible instead of blank. */
-function withCurrent(options: ModelOption[], current: string): ModelOption[] {
+function withCurrent(options: ModelOption[], current: string, translator?: Translator): ModelOption[] {
   if (!current || options.some((option) => option.value === current)) return options;
-  return [{ value: current, label: `${current} (no disponible)` }, ...options];
+  return [{ value: current, label: translator ? t(translator, "model.unavailable", { value: current }) : `${current} (no disponible)` }, ...options];
 }
 
 export function providerOptions(
   catalog: readonly CatalogModel[],
   current: string,
   emptyLabel: string,
+  translator?: Translator,
 ): ModelOption[] {
   const labels = new Map<string, string>();
   for (const entry of catalog) {
     if (!labels.has(entry.providerId)) labels.set(entry.providerId, entry.providerName || entry.providerId);
   }
   const options = Array.from(labels.entries()).map(([value, label]) => ({ value, label }));
-  return [{ value: "", label: emptyLabel }, ...withCurrent(options.sort(byLabel), current)];
+  return [{ value: "", label: emptyLabel }, ...withCurrent(options.sort(byLabel), current, translator)];
 }
 
 export function modelOptions(
   catalog: readonly CatalogModel[],
   providerId: string,
   current: string,
+  translator?: Translator,
 ): ModelOption[] {
   const options = catalog
     .filter((entry) => entry.providerId === providerId)
     .map((entry) => ({ value: entry.modelId, label: entry.name || entry.modelId }));
-  return withCurrent(options.sort(byLabel), current);
+  return withCurrent(options.sort(byLabel), current, translator);
 }
 
-export function effortOptions(efforts: readonly string[], current: string): ModelOption[] {
-  const options = efforts.map((effort) => ({ value: effort, label: effortLabel(effort) }));
-  return [{ value: "", label: "Predeterminado" }, ...withCurrent(options, current)];
+export function effortOptions(efforts: readonly string[], current: string, translator?: Translator): ModelOption[] {
+  const options = efforts.map((effort) => ({ value: effort, label: effortLabel(effort, translator) }));
+  return [{ value: "", label: translator ? t(translator, "model.default") : "Predeterminado" }, ...withCurrent(options, current, translator)];
 }
 
 /** The effort to keep when the model changes: only one the new model supports. */

@@ -1,3 +1,5 @@
+import { t, type Translator } from "./i18n.ts";
+
 /**
  * Pure rules of the quota meter: what is left, and where the current pace leads.
  * The pace forecast follows the idea of kidandcat's Minerva (MIT).
@@ -165,47 +167,61 @@ export function worstLevel(levels: readonly QuotaLevel[]): QuotaLevel {
   return levels.reduce<QuotaLevel>((worst, level) => (LEVEL_ORDER[level] > LEVEL_ORDER[worst] ? level : worst), "ok");
 }
 
-export function formatBalance(amount: number, currency: string | null): string {
+export function formatBalance(amount: number, currency: string | null, translator?: Translator): string {
+  if (translator) return translator.Number(amount, { style: "currency", currency: currency ?? "USD", maxFraction: 2 });
   const text = amount.toFixed(2).replace(".", ",");
   return `${text} ${currency === "USD" || currency === null ? "$" : currency}`;
 }
 
 /** Rounds down, so a quota never looks fuller than it is. */
-export function formatLeft(left: number): string {
-  return left > 0 && left < 1 ? "<1 %" : `${Math.floor(left)} %`;
+export function formatLeft(left: number, translator?: Translator): string {
+  if (left > 0 && left < 1) return translator ? t(translator, "quota.lessThanOne") : "<1 %";
+  return translator ? t(translator, "quota.percent", { value: translator.Number(Math.floor(left)) }) : `${Math.floor(left)} %`;
 }
 
-export function windowLengthLabel(minutes: number | null): string {
+export function windowLengthLabel(minutes: number | null, translator?: Translator): string {
   if (minutes === null) return "";
-  if (minutes === 10_080) return "Semanal";
-  if (minutes === 43_200) return "Mensual";
-  if (minutes === DAY_MINUTES) return "Diario";
-  return minutes % DAY_MINUTES === 0 ? `${minutes / DAY_MINUTES} días` : `${Math.round(minutes / 60)} horas`;
+  if (minutes === 10_080) return translator ? t(translator, "quota.windowWeekly") : "Semanal";
+  if (minutes === 43_200) return translator ? t(translator, "quota.windowMonthly") : "Mensual";
+  if (minutes === DAY_MINUTES) return translator ? t(translator, "quota.windowDaily") : "Diario";
+  if (minutes % DAY_MINUTES === 0) return translator ? t(translator, "quota.days", { count: minutes / DAY_MINUTES }) : `${minutes / DAY_MINUTES} días`;
+  return translator ? t(translator, "quota.hours", { count: Math.round(minutes / 60) }) : `${Math.round(minutes / 60)} horas`;
 }
 
 /** `Claude Fable 7d` of Claude reads `Fable · Semanal`. */
-export function windowTitle(provider: QuotaProviderView, window: QuotaWindowView): string {
+export function windowTitle(provider: QuotaProviderView, window: QuotaWindowView, translator?: Translator): string {
   let group = window.label.replace(/\s*(\d+[hd]|weekly|daily|monthly)\s*$/i, "").trim();
   if (group === provider.name) group = "";
   else if (group.startsWith(`${provider.name} `)) group = group.slice(provider.name.length + 1);
-  const length = windowLengthLabel(window.minutes);
+  const length = windowLengthLabel(window.minutes, translator);
   if (!length) return window.label;
   return group ? `${group} · ${length}` : length;
 }
 
-export function formatSpan(ms: number): string {
+/** A bare duration ("2 h 30 min"): the sentences around it already say "in" or "ago". */
+export function formatSpan(ms: number, translator?: Translator): string {
+  const part = (unit: "minutes" | "hours" | "days", count: number): string => {
+    if (translator) return t(translator, `span.${unit}`, { count });
+    return `${count} ${unit === "minutes" ? "min" : unit === "hours" ? "h" : "d"}`;
+  };
   const minutes = Math.max(1, Math.round(ms / MINUTE_MS));
-  if (minutes < 60) return `${minutes} min`;
+  if (minutes < 60) return part("minutes", minutes);
   const hours = Math.floor(minutes / 60);
-  if (hours < 24) return minutes % 60 === 0 ? `${hours} h` : `${hours} h ${minutes % 60} min`;
+  if (hours < 24) return minutes % 60 === 0 ? part("hours", hours) : `${part("hours", hours)} ${part("minutes", minutes % 60)}`;
   const days = Math.floor(hours / 24);
-  return hours % 24 === 0 ? `${days} d` : `${days} d ${hours % 24} h`;
+  return hours % 24 === 0 ? part("days", days) : `${part("days", days)} ${part("hours", hours % 24)}`;
 }
 
 const WEEKDAYS = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
 
 /** `21:50`, or `viernes 17:00` on another day. */
-export function formatClock(at: number, now: number): string {
+export function formatClock(at: number, now: number, translator?: Translator): string {
+  if (translator) {
+    const date = new Date(at);
+    const today = new Date(now);
+    const sameDay = date.getDate() === today.getDate() && date.getMonth() === today.getMonth() && at - now < 24 * 60 * MINUTE_MS;
+    return sameDay ? translator.Date(at, "time") : translator.Date(at, "monthDayTime");
+  }
   const date = new Date(at);
   const today = new Date(now);
   const clock = `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
@@ -213,11 +229,18 @@ export function formatClock(at: number, now: number): string {
   return sameDay ? clock : `${WEEKDAYS[date.getDay()] ?? ""} ${clock}`;
 }
 
-export function describeForecast(forecast: QuotaForecast, now: number): string {
+export function describeForecast(forecast: QuotaForecast, now: number, translator?: Translator): string {
   const { resetsAt, runsOutAt } = forecast;
-  if (resetsAt === null) return "Sin reinicio pendiente";
-  const reset = `Se reinicia ${formatClock(resetsAt, now)} (en ${formatSpan(resetsAt - now)})`;
+  if (resetsAt === null) return translator ? t(translator, "quota.noReset") : "Sin reinicio pendiente";
+  const reset = translator
+    ? t(translator, "quota.resetsAt", { clock: formatClock(resetsAt, now, translator), span: formatSpan(resetsAt - now, translator) })
+    : `Se reinicia ${formatClock(resetsAt, now)} (en ${formatSpan(resetsAt - now)})`;
   if (runsOutAt === null) return reset;
+  if (translator) {
+    return runsOutAt <= now + MINUTE_MS
+      ? t(translator, "quota.aboutToRunOut", { clock: formatClock(resetsAt, now, translator), span: formatSpan(resetsAt - now, translator) })
+      : t(translator, "quota.runsOutAt", { clock: formatClock(resetsAt, now, translator), span: formatSpan(resetsAt - now, translator), clock2: formatClock(runsOutAt, now, translator) });
+  }
   return runsOutAt <= now + MINUTE_MS
     ? `${reset}. Está a punto de agotarse`
     : `${reset}. A este ritmo se agota ${formatClock(runsOutAt, now)}`;
@@ -354,24 +377,28 @@ function formatUsdAmount(costUsd: number): string {
 }
 
 /** Catalog price split between balance charged and subscription equivalent. */
-export function formatUsageCost(chargedUsd: number, equivalentUsd: number): string {
+export function formatUsageCost(chargedUsd: number, equivalentUsd: number, translator?: Translator): string {
   const charged = Number.isFinite(chargedUsd) && chargedUsd > 0 ? chargedUsd : 0;
   const equivalent = Number.isFinite(equivalentUsd) && equivalentUsd > 0 ? equivalentUsd : 0;
   const parts: string[] = [];
-  if (charged > 0) parts.push(`${formatUsdAmount(charged)} de saldo`);
-  if (equivalent > 0) parts.push(`${formatUsdAmount(equivalent)} equivalente en suscripciones`);
+  if (charged > 0) parts.push(translator ? t(translator, "quota.balancePart", { amount: translator.Number(charged, { style: "currency", currency: "USD", maxFraction: charged < 0.01 ? 4 : 2 }) }) : `${formatUsdAmount(charged)} de saldo`);
+  if (equivalent > 0) parts.push(translator ? t(translator, "quota.equivalentPart", { amount: translator.Number(equivalent, { style: "currency", currency: "USD", maxFraction: equivalent < 0.01 ? 4 : 2 }) }) : `${formatUsdAmount(equivalent)} equivalente en suscripciones`);
   // Free models and providers that report no price both arrive as 0.
-  if (parts.length === 0) return "Sin importe";
+  if (parts.length === 0) return translator ? t(translator, "quota.noAmount") : "Sin importe";
   return parts.join(" · ");
 }
 
-export function freeLimitLines(freeLimits: readonly UsageFreeLimitView[], now: number): string[] {
+export function freeLimitLines(freeLimits: readonly UsageFreeLimitView[], now: number, translator?: Translator): string[] {
   const active = freeLimits.filter((limit) => Number.isFinite(limit.until) && limit.until > now);
-  if (active.length === 0) return ["OpenCode gratis: sin avisos de límite"];
-  return active.map((limit) => `OpenCode gratis: ${limit.modelID} agotado hasta ${formatClock(limit.until, now)}`);
+  if (active.length === 0) return [translator ? t(translator, "quota.freeNoLimits") : "OpenCode gratis: sin avisos de límite"];
+  return active.map((limit) => translator ? t(translator, "quota.freeExhausted", { model: limit.modelID, clock: formatClock(limit.until, now, translator) }) : `OpenCode gratis: ${limit.modelID} agotado hasta ${formatClock(limit.until, now)}`);
 }
 
-export function formatLocalDayLabel(day: string): string {
+export function formatLocalDayLabel(day: string, translator?: Translator): string {
+  if (translator) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+    if (match) return translator.Date(new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3])).getTime(), "monthDayYear");
+  }
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
   if (!match) return day;
   const year = match[1] ?? "";
@@ -380,9 +407,7 @@ export function formatLocalDayLabel(day: string): string {
   return `${dayOfMonth}/${month}/${year}`;
 }
 
-export function usageSinceNote(data: UsageBreakdownView): string {
-  if (data.sinceDay) {
-    return `El registro empezó el ${formatLocalDayLabel(data.sinceDay)}; no hay historial anterior.`;
-  }
-  return "El registro empieza el día en que se instala; todavía no hay consumo guardado.";
+export function usageSinceNote(data: UsageBreakdownView, translator?: Translator): string {
+  if (data.sinceDay) return translator ? t(translator, "quota.recordStarted", { day: formatLocalDayLabel(data.sinceDay, translator) }) : `El registro empezó el ${formatLocalDayLabel(data.sinceDay)}; no hay historial anterior.`;
+  return translator ? t(translator, "quota.recordStarts") : "El registro empieza el día en que se instala; todavía no hay consumo guardado.";
 }

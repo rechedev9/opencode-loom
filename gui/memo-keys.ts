@@ -511,6 +511,7 @@ export interface OverviewShellKeyInput {
   rpcBlocked: boolean;
   lastError: string;
   projectsCount: number;
+  locale?: string;
 }
 
 // Outer shell key: changes whenever any signal fires so the shell builder re-runs
@@ -546,7 +547,7 @@ export function overviewShellKey(input: OverviewShellKeyInput): string {
     input.rpcBlocked ? 1 : 0,
     input.lastError,
     input.projectsCount,
-  ].join("|");
+  ].join("|") + (input.locale ? `|${input.locale}` : "");
 }
 
 export interface PanelHeaderKeyInput {
@@ -559,6 +560,7 @@ export interface PanelHeaderKeyInput {
   loading: boolean;
   cleaningMode: string;
   listDensity: string;
+  locale?: string;
 }
 
 export function panelHeaderKey(input: PanelHeaderKeyInput): string {
@@ -572,16 +574,17 @@ export function panelHeaderKey(input: PanelHeaderKeyInput): string {
     input.loading ? 1 : 0,
     input.cleaningMode,
     input.listDensity,
-  ].join("|");
+  ].join("|") + (input.locale ? `|${input.locale}` : "");
 }
 
 export interface ThreadFilterKeyInput {
   projectId: string;
   clearable: boolean;
+  locale?: string;
 }
 
 export function threadFilterKey(input: ThreadFilterKeyInput): string {
-  return `${input.projectId}:${input.clearable ? 1 : 0}`;
+  return input.locale ? `${input.projectId}:${input.clearable ? 1 : 0}:${input.locale}` : `${input.projectId}:${input.clearable ? 1 : 0}`;
 }
 
 export interface ThreadListRegionKeyInput {
@@ -598,6 +601,7 @@ export interface ThreadListRegionKeyInput {
   pendingPermissionBusy: number;
   openGroupsDigest: string;
   localUiRevision: number;
+  locale?: string;
 }
 
 export function threadListRegionKey(input: ThreadListRegionKeyInput): string {
@@ -615,7 +619,7 @@ export function threadListRegionKey(input: ThreadListRegionKeyInput): string {
     input.pendingPermissionBusy,
     input.openGroupsDigest,
     input.localUiRevision,
-  ].join("|");
+  ].join("|") + (input.locale ? `|${input.locale}` : "");
 }
 
 export interface ContextTabKeyInput {
@@ -626,6 +630,7 @@ export interface ContextTabKeyInput {
   memoryBusyKey: string;
   modelsCatalogVersion: number;
   localUiRevision: number;
+  locale?: string;
 }
 
 export function contextTabKey(input: ContextTabKeyInput): string {
@@ -637,7 +642,7 @@ export function contextTabKey(input: ContextTabKeyInput): string {
     input.memoryBusyKey,
     input.modelsCatalogVersion,
     input.localUiRevision,
-  ].join("|");
+  ].join("|") + (input.locale ? `|${input.locale}` : "");
 }
 
 export interface AutomationsTabKeyInput {
@@ -645,10 +650,11 @@ export interface AutomationsTabKeyInput {
   autoKey: string;
   deletingAutomationId: string;
   localUiRevision: number;
+  locale?: string;
 }
 
 export function automationsTabKey(input: AutomationsTabKeyInput): string {
-  return `${input.projectId}|${input.autoKey}|${input.deletingAutomationId}|${input.localUiRevision}`;
+  return input.locale ? `${input.projectId}|${input.autoKey}|${input.deletingAutomationId}|${input.localUiRevision}|${input.locale}` : `${input.projectId}|${input.autoKey}|${input.deletingAutomationId}|${input.localUiRevision}`;
 }
 
 export interface DetailHeaderKeyInput {
@@ -662,6 +668,7 @@ export interface DetailHeaderKeyInput {
   busyDeleting: boolean;
   prDigest: string;
   actionBusy: string;
+  locale?: string;
 }
 
 export function detailHeaderKey(input: DetailHeaderKeyInput): string {
@@ -676,7 +683,7 @@ export function detailHeaderKey(input: DetailHeaderKeyInput): string {
     input.busyDeleting ? 1 : 0,
     input.prDigest,
     input.actionBusy,
-  ].join("|");
+  ].join("|") + (input.locale ? `|${input.locale}` : "");
 }
 
 export interface DetailMessagesKeyInput {
@@ -689,6 +696,7 @@ export interface DetailMessagesKeyInput {
   lastReportedSummary: string;
   goal: string;
   dayTimeLabel: string;
+  locale?: string;
 }
 
 export function detailMessagesKey(input: DetailMessagesKeyInput): string {
@@ -702,7 +710,7 @@ export function detailMessagesKey(input: DetailMessagesKeyInput): string {
     hashText(input.lastReportedSummary),
     hashText(input.goal),
     input.dayTimeLabel,
-  ].join("|");
+  ].join("|") + (input.locale ? `|${input.locale}` : "");
 }
 
 export interface DetailErrorKeyInput {
@@ -710,6 +718,7 @@ export interface DetailErrorKeyInput {
   error: string;
   loading: boolean;
   hasMessages: boolean;
+  locale?: string;
 }
 
 export function detailErrorKey(input: DetailErrorKeyInput): string {
@@ -718,16 +727,17 @@ export function detailErrorKey(input: DetailErrorKeyInput): string {
     hashText(input.error),
     input.loading ? 1 : 0,
     input.hasMessages ? 1 : 0,
-  ].join("|");
+  ].join("|") + (input.locale ? `|${input.locale}` : "");
 }
 
 export interface DetailStreamingKeyInput {
   threadId: string;
   streamingText: string;
+  locale?: string;
 }
 
 export function detailStreamingKey(input: DetailStreamingKeyInput): string {
-  return `${input.threadId}|${hashText(input.streamingText)}`;
+  return input.locale ? `${input.threadId}|${hashText(input.streamingText)}|${input.locale}` : `${input.threadId}|${hashText(input.streamingText)}`;
 }
 
 export interface DetailLiveKeyInput {
@@ -736,6 +746,7 @@ export interface DetailLiveKeyInput {
   activeLabel: string;
   elapsedSince: number;
   liveElapsedTick: number;
+  locale?: string;
 }
 
 export function detailLiveKey(input: DetailLiveKeyInput): string {
@@ -745,7 +756,7 @@ export function detailLiveKey(input: DetailLiveKeyInput): string {
     hashText(input.activeLabel),
     input.elapsedSince,
     input.status === "working" ? input.liveElapsedTick : 0,
-  ].join("|");
+  ].join("|") + (input.locale ? `|${input.locale}` : "");
 }
 
 export interface DetailComposerKeyInput {
@@ -761,6 +772,7 @@ export interface DetailComposerKeyInput {
   busyModel: boolean;
   prDigest: string;
   actionBusy: string;
+  locale?: string;
 }
 
 export function detailComposerKey(input: DetailComposerKeyInput): string {
@@ -777,7 +789,7 @@ export function detailComposerKey(input: DetailComposerKeyInput): string {
     input.busyModel ? 1 : 0,
     input.prDigest,
     input.actionBusy,
-  ].join("|");
+  ].join("|") + (input.locale ? `|${input.locale}` : "");
 }
 
 export interface DetailBannersKeyInput {
@@ -796,6 +808,7 @@ export interface DetailBannersKeyInput {
   actionBusy: string;
   liveElapsedTick?: number;
   nowMs?: number;
+  locale?: string;
 }
 
 export function detailBannersKey(input: DetailBannersKeyInput): string {
@@ -822,7 +835,7 @@ export function detailBannersKey(input: DetailBannersKeyInput): string {
     input.permissionsCount,
     input.formsCount,
     input.actionBusy,
-  ].join("|");
+  ].join("|") + (input.locale ? `|${input.locale}` : "");
 }
 
 export interface DetailCardsKeyInput {
@@ -831,10 +844,11 @@ export interface DetailCardsKeyInput {
   permissionsDigest: string;
   formsDigest: string;
   pendingPermissionBusy?: string;
+  locale?: string;
 }
 
 export function detailCardsKey(input: DetailCardsKeyInput): string {
-  return `${input.threadId}|${input.sessionId}|${input.permissionsDigest}|${input.formsDigest}|${input.pendingPermissionBusy ?? ""}`;
+  return input.locale ? `${input.threadId}|${input.sessionId}|${input.permissionsDigest}|${input.formsDigest}|${input.pendingPermissionBusy ?? ""}|${input.locale}` : `${input.threadId}|${input.sessionId}|${input.permissionsDigest}|${input.formsDigest}|${input.pendingPermissionBusy ?? ""}`;
 }
 
 export interface DetailChangesKeyInput {
@@ -843,6 +857,7 @@ export interface DetailChangesKeyInput {
   diffRevision: number;
   diffMode: string;
   sessionMissing: boolean;
+  locale?: string;
 }
 
 export function detailChangesKey(input: DetailChangesKeyInput): string {
@@ -852,7 +867,7 @@ export function detailChangesKey(input: DetailChangesKeyInput): string {
     input.diffRevision,
     input.diffMode,
     input.sessionMissing ? 1 : 0,
-  ].join("|");
+  ].join("|") + (input.locale ? `|${input.locale}` : "");
 }
 
 export interface MissionControlKeyInput {
@@ -861,6 +876,7 @@ export interface MissionControlKeyInput {
   loading: boolean;
   error: string;
   activeProjectId: string;
+  locale?: string;
 }
 
 export function missionControlKey(input: MissionControlKeyInput): string {
@@ -870,7 +886,7 @@ export function missionControlKey(input: MissionControlKeyInput): string {
     input.loading ? 1 : 0,
     input.error,
     input.activeProjectId,
-  ].join("|");
+  ].join("|") + (input.locale ? `|${input.locale}` : "");
 }
 
 // Fields a thread patch must change to be visible somewhere in the GUI.

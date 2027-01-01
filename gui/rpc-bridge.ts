@@ -1,5 +1,6 @@
 import ui from "@opencode/ui";
 import { emptyProjectUsageState, emptyTimelineState } from "./format";
+import { t } from "./i18n";
 import { formatModelRef, getBool, getProp, getString, isProjectSnapshot, isProjectSummaryList, unwrapRpc } from "./parsers-common";
 import { parseProjectUsagePayload } from "./parsers-projects";
 import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
@@ -137,6 +138,7 @@ export interface RpcBridgeDeps {
     Models: ModelsService;
     Workspace: WorkspaceService;
     System: SystemService;
+    I18n: I18nService;
   };
   editors: {
     replyEditor: Editor;
@@ -194,6 +196,7 @@ export interface RpcBridgeActionContext {
   Models: ModelsService;
   Workspace: WorkspaceService;
   System: SystemService;
+  I18n: I18nService;
   editors: RpcBridgeDeps["editors"];
   state: GuiMutableState;
   maps: GuiMaps;
@@ -215,6 +218,7 @@ export function renderConnectionBanner(
     lastError: string | null;
     onOpenSettings: () => void;
     onRetry: () => void;
+    I18n?: I18nService;
   },
 ): UiNode | null {
   if (!options.lastError && !options.rpcBlocked) return null;
@@ -223,19 +227,19 @@ export function renderConnectionBanner(
       { direction: "col", w: "full", px: 10, py: 8, gap: 6, radius: 6, fill: "status-warning-bg" },
       [
         ui.text(
-          "RPC pausado: el plugin cambió en disco y requiere volver a aprobar/recargar en Extensiones → Plugins. La lista inferior puede estar desactualizada.",
+          options.I18n ? t(options.I18n, "rpc.bannerBlocked") : "RPC pausado: el plugin cambió en disco y requiere volver a aprobar/recargar en Extensiones → Plugins. La lista inferior puede estar desactualizada.",
           { size: 11, color: "status-warning", wrap: true },
         ),
         ui.row({ align: "center", gap: 6 }, [
           ui.button({
-            text: "Abrir Ajustes",
+            text: options.I18n ? t(options.I18n, "rpc.openSettings") : "Abrir Ajustes",
             icon: "settings-gear",
             size: "small",
             variant: "outline",
             onPress: view.Handler(options.onOpenSettings),
           }),
           ui.button({
-            text: "Reintentar",
+            text: options.I18n ? t(options.I18n, "rpc.retry") : "Reintentar",
             icon: "refresh",
             size: "small",
             variant: "ghost",
@@ -248,7 +252,7 @@ export function renderConnectionBanner(
   return ui.frame(
     { direction: "col", w: "full", px: 10, py: 8, gap: 6, radius: 6, fill: "status-danger-bg" },
     [
-      ui.text(options.lastError ?? "Error de conexión RPC", {
+      ui.text(options.lastError ?? (options.I18n ? t(options.I18n, "rpc.connectionError") : "Error de conexión RPC"), {
         size: 11,
         color: "status-danger-strong",
         wrap: true,
@@ -267,7 +271,7 @@ export function renderConnectionBanner(
 }
 
 export function createRpcBridge(deps: RpcBridgeDeps) {
-  const { Server, Sessions, Tabs, Layout, Dialog, Toast, Menu, Links, Models, Workspace, System } = deps.services;
+  const { Server, Sessions, Tabs, Layout, Dialog, Toast, Menu, Links, Models, Workspace, System, I18n } = deps.services;
   const { editors, state, maps, signals, callbacks } = deps;
   const LIVE_TIMELINE_THROTTLE_MS = 800;
   let lastLiveTimelineFetchAt = 0;
@@ -285,7 +289,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
   function reportRpcFailure(res: RpcErrorLike, fallbackMessage: string): void {
     if (isRpcPermissionRevoked(res)) {
       state.rpcBlocked = true;
-      state.lastError = formatRpcBlockedMessage(res);
+      state.lastError = formatRpcBlockedMessage(res, I18n);
       signals.all();
       return;
     }
@@ -356,7 +360,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
         if (!res.ok) {
           if (isRpcPermissionRevoked(res)) {
             state.rpcBlocked = true;
-            state.lastError = formatRpcBlockedMessage(res);
+            state.lastError = formatRpcBlockedMessage(res, I18n);
             signals.all();
           }
           const failed = {
@@ -496,7 +500,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
     const handleFailure = (label: string, res: RpcErrorLike): boolean => {
       if (isRpcPermissionRevoked(res)) {
         state.rpcBlocked = true;
-        state.lastError = formatRpcBlockedMessage(res);
+        state.lastError = formatRpcBlockedMessage(res, I18n);
         return true;
       }
       if (isTransientReloadFailure(res) && retryAttempt < 2) {
@@ -507,7 +511,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
         });
         return true;
       }
-      state.lastError = `RPC ${label} falló (${res.status}): ${res.error ?? res.text}`;
+      state.lastError = t(I18n, "rpc.failed", { label, status: res.status, detail: res.error ?? res.text });
       return false;
     };
 
@@ -619,7 +623,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
                 loaded: true,
                 error:
                   res.status === 404
-                    ? "El servidor actual aún no expone métricas de uso por proyecto."
+                    ? t(I18n, "rpc.usageNotExposed")
                     : res.error ?? `Error ${res.status}`,
                 usage: null,
               },
@@ -641,12 +645,12 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
     task.spawn(async () => {
       const res = await Server.RpcAsync<unknown>("projects", "getProject", { projectID: project.id });
       if (!res.ok) {
-        toastError(res.error ?? "No se pudieron cargar los ajustes del proyecto");
+        toastError(res.error ?? t(I18n, "rpc.settingsLoadFailed"));
         return;
       }
       const rawSnap = storeSnapshotFromJson(res.json);
       if (rawSnap) callbacks.openProjectSettings(rawSnap);
-      else toastError("No se encontró el proyecto");
+      else toastError(t(I18n, "rpc.projectNotFound"));
     });
   }
 
@@ -690,6 +694,7 @@ export function createRpcBridge(deps: RpcBridgeDeps) {
     Models,
     Workspace,
     System,
+    I18n,
     editors,
     state,
     maps,

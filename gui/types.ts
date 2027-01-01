@@ -435,6 +435,7 @@ export interface ProjectsServices {
   Diff: DiffService;
   Workspace: WorkspaceService;
   System: SystemService;
+  I18n: I18nService;
 }
 
 export interface ProjectsEditors {

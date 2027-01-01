@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import type { Translator } from "../gui/i18n.ts";
 import { planProjectOwners, projectBadge, type ProjectRowState } from "../gui/project-badge.ts";
 
 const project = (over: Partial<ProjectRowState> = {}): ProjectRowState => ({
@@ -46,4 +47,22 @@ test("[project-badge] Loom no pinta su propia sección y los archivados siguen e
   const memo = home.slice(home.indexOf('"home-projects"'), home.indexOf('"home-projects"') + 200);
   assert.ok(memo.includes("archivedOpen"), "abrir Archivados debe invalidar el memo de Inicio");
   assert.ok(home.includes("app.handleUnarchiveProject(project)"));
+});
+
+test("[project-badge] con traductor usa el catálogo y vuelve a etiquetar", () => {
+  const translator = (prefix: string): Translator => ({
+    T: (key, args) => `${prefix}:${key}:${args?.count ?? ""}`,
+    Has: () => true,
+    Locale: () => ({ id: prefix, tag: prefix, name: prefix, direction: "ltr" }),
+    Number: String,
+    Date: String,
+    RelativeTime: String,
+    RelativeDay: () => null,
+    List: (items) => items.join(", "),
+  });
+  assert.equal(projectBadge(project({ waitingCount: 2 }), translator("de")), "de:badge.waiting:2");
+  assert.equal(projectBadge(project({ workingCount: 3 }), translator("de")), "de:badge.working:3");
+  assert.equal(projectBadge(project({ paused: true }), translator("de")), "de:badge.paused:");
+  const owners = planProjectOwners([project()], translator("en"));
+  assert.equal([...owners.values()][0]?.badge, "en:badge.project:");
 });

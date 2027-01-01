@@ -209,7 +209,7 @@ test("v013 delete thread: cleanup targets only the chosen thread and verifies th
   assert.ok(slice.includes('mode: "delete"'));
   assert.ok(slice.includes("removeSessions: true"));
   const includesIdx = slice.search(/includes\(thread\.id\)/);
-  const toastIdx = slice.indexOf('toastOk("Hilo eliminado")');
+  const toastIdx = slice.indexOf('toastOk(t(I18n, "actions.threadDeleted"))');
   assert.ok(includesIdx >= 0, "must check returned threadIDs includes the thread");
   assert.ok(toastIdx > includesIdx, "must verify deletion before reporting success");
 });

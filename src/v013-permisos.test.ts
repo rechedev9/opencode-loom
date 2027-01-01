@@ -675,11 +675,12 @@ test("v0.13 permisos 4: la tarjeta GUI aclara alcance origen, destino y acción 
     "utf8",
   );
   assert.match(cardSource, /alwaysScopeHelp/);
-  assert.match(cardSource, /autoriza solo a "\$\{approval\.sourceProjectName\}"/);
-  assert.match(cardSource, /en "\$\{approval\.targetProjectName\}", sin volver a preguntar/);
-  assert.match(cardSource, /"enviar mensajes"/);
-  assert.match(cardSource, /"leer"/);
-  assert.match(cardSource, /gestionar hilos \(detener, renombrar, resolver y reabrir\)/);
+  assert.match(cardSource, /cross\.scopeHelp/);
+  assert.match(cardSource, /cross\.scopeMessage/);
+  assert.match(cardSource, /cross\.scopeRead/);
+  assert.match(cardSource, /cross\.scopeManage/);
+  assert.match(cardSource, /source: approval\.sourceProjectName/);
+  assert.match(cardSource, /target: approval\.targetProjectName/);
 });
 
 test("v0.13 permisos 5: project_read_thread redacta entre proyectos y limita el tamaño total", async () => {

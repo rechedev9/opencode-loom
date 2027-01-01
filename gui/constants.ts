@@ -1,4 +1,5 @@
 import type { GroupSpec } from "./types";
+import { t, type Translator } from "./i18n.ts";
 
 export const GROUP_ORDER: GroupSpec[] = [
   { status: "waiting_on_you", label: "Esperando tu respuesta", defaultOpen: true },
@@ -11,6 +12,11 @@ export const GROUP_ORDER: GroupSpec[] = [
   { status: "resolved", label: "Resuelto", defaultOpen: false },
 ];
 
+export function groupSpecs(translator?: Translator): GroupSpec[] {
+  if (!translator) return GROUP_ORDER;
+  return GROUP_ORDER.map((group) => ({ ...group, label: t(translator, `group.${group.status}`) }));
+}
+
 const PROJECT_FOLDER_COLORS: readonly SemanticToken[] = [
   "avatar-orange",
   "avatar-blue",
@@ -19,7 +25,7 @@ const PROJECT_FOLDER_COLORS: readonly SemanticToken[] = [
   "avatar-purple",
 ];
 
-export const PROJECT_ICON_CHOICES: readonly { icon: BuiltinIconName; label: string }[] = [
+const PROJECT_ICON_CHOICES_BASE: readonly { icon: BuiltinIconName; label: string }[] = [
   { icon: "folder", label: "Carpeta" },
   { icon: "code", label: "Código" },
   { icon: "terminal", label: "Terminal" },
@@ -38,7 +44,7 @@ export const PROJECT_ICON_CHOICES: readonly { icon: BuiltinIconName; label: stri
   { icon: "graduation-cap", label: "Estudio" },
 ];
 
-export const PROJECT_COLOR_CHOICES: readonly { color: SemanticToken; label: string }[] = [
+const PROJECT_COLOR_CHOICES_BASE: readonly { color: SemanticToken; label: string }[] = [
   { color: "avatar-orange", label: "Naranja" },
   { color: "avatar-yellow", label: "Amarillo" },
   { color: "avatar-cyan", label: "Cian" },
@@ -48,6 +54,16 @@ export const PROJECT_COLOR_CHOICES: readonly { color: SemanticToken; label: stri
   { color: "avatar-blue", label: "Azul" },
   { color: "avatar-purple", label: "Morado" },
 ];
+
+export function projectIconChoices(translator?: Translator): readonly { icon: BuiltinIconName; label: string }[] {
+  if (!translator) return PROJECT_ICON_CHOICES_BASE;
+  return PROJECT_ICON_CHOICES_BASE.map((choice) => ({ ...choice, label: t(translator, `picker.icon.${choice.icon}`) }));
+}
+
+export function projectColorChoices(translator?: Translator): readonly { color: SemanticToken; label: string }[] {
+  if (!translator) return PROJECT_COLOR_CHOICES_BASE;
+  return PROJECT_COLOR_CHOICES_BASE.map((choice) => ({ ...choice, label: t(translator, `picker.color.${choice.color}`) }));
+}
 
 export function getProjectFolderColor(name: string): SemanticToken {
   const normalized = name.trim().toLowerCase();

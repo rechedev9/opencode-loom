@@ -2,18 +2,20 @@ import ui from "@opencode/ui";
 import { TEXT_HINT } from "./constants";
 import { renderEmptyState } from "./format";
 import type { ProjectsApp, ThreadRecord } from "./types";
+import { t } from "./i18n.ts";
 
 export function renderChangesEmptyState(
   view: View,
   app: ProjectsApp,
   opts: { icon: IconName; title: string; body: string },
 ): UiNode {
+  const { I18n } = app.services;
   return ui.col({ w: "full", grow: 1, shrink: true, minH: 0, center: true }, [
     renderEmptyState({
       icon: opts.icon,
       title: opts.title,
       body: opts.body,
-      actionLabel: "Volver al chat",
+      actionLabel: t(I18n, "changes.backToChat"),
       actionIcon: "speech-bubble",
       onAction: view.Handler(() => app.setThreadSubTab("chat")),
     }),
@@ -26,12 +28,12 @@ export function renderThreadChangesView(
   thread: ThreadRecord,
   sessionMissing: boolean,
 ): UiNode {
-  const { Diff } = app.services;
+  const { Diff, I18n } = app.services;
   if (!thread.sessionID || sessionMissing) {
     return renderChangesEmptyState(view, app, {
       icon: "code-lines",
-      title: "Sin cambios todavía",
-      body: "Cuando este hilo modifique archivos aparecerán aquí para revisarlos.",
+      title: t(I18n, "changes.noChangesTitle"),
+      body: t(I18n, "changes.noChangesBody"),
     });
   }
 
@@ -39,8 +41,8 @@ export function renderThreadChangesView(
   if (!doc) {
     return renderChangesEmptyState(view, app, {
       icon: "code-lines",
-      title: "Sin cambios todavía",
-      body: "Cuando este hilo modifique archivos aparecerán aquí para revisarlos.",
+      title: t(I18n, "changes.noChangesTitle"),
+      body: t(I18n, "changes.noChangesBody"),
     });
   }
 
@@ -53,7 +55,7 @@ export function renderThreadChangesView(
       { w: "full", grow: 1, shrink: true, minH: 0, center: true, pad: 24, gap: 8 },
       [
         ui.loader({ size: 16 }),
-        ui.text("Cargando cambios...", TEXT_HINT),
+        ui.text(t(I18n, "changes.loadingChanges"), TEXT_HINT),
       ],
     );
   }
@@ -63,14 +65,14 @@ export function renderThreadChangesView(
       { w: "full", grow: 1, shrink: true, minH: 0, center: true, pad: 24, gap: 10 },
       [
         ui.icon("circle-exclamation", { size: 18, tone: "warning" }),
-        ui.text(doc.Error() ?? "No se pudieron cargar los cambios", {
+        ui.text(doc.Error() ?? t(I18n, "changes.loadFailed"), {
           size: 12,
           color: "text-weak",
           textAlign: "center",
           wrap: true,
         }),
         ui.button({
-          text: "Reintentar",
+          text: t(I18n, "changes.retry"),
           icon: "refresh",
           size: "small",
           variant: "outline",
@@ -83,16 +85,16 @@ export function renderThreadChangesView(
   if (status === "no-vcs") {
     return renderChangesEmptyState(view, app, {
       icon: "branch",
-      title: "Este directorio no usa Git",
-      body: "Los diffs de código aparecen cuando el hilo trabaja dentro de un repositorio Git.",
+      title: t(I18n, "changes.noGitTitle"),
+      body: t(I18n, "changes.noGitBody"),
     });
   }
 
   if (files.length === 0) {
     return renderChangesEmptyState(view, app, {
       icon: "code-lines",
-      title: "Sin cambios todavía",
-      body: "Cuando este hilo modifique archivos aparecerán aquí para revisarlos.",
+      title: t(I18n, "changes.noChangesTitle"),
+      body: t(I18n, "changes.noChangesBody"),
     });
   }
 

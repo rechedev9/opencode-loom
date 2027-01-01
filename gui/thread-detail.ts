@@ -21,6 +21,8 @@ import {
   todosSignature,
 } from "./memo-keys";
 import { formatModelRef } from "./parsers-common";
+import { t, localeId } from "./i18n";
+import { displaySubtitle } from "./stored-text";
 import { extractPendingForms, extractPendingPermissions, mergePendingForms, mergePermissions } from "./parsers-threads";
 import { threadActionBusyKey } from "./thread-action-state";
 import type {
@@ -38,7 +40,7 @@ export function renderThreadDetail(
   sessionId: string,
   callbacks?: ThreadViewActions,
 ): UiNode {
-  const { Models, Menu, Links, Diff, System, Toast } = app.services;
+  const { Models, Menu, Links, Diff, System, Toast, I18n } = app.services;
   const { replyEditor } = app.editors;
   const onRefreshPrStatus = callbacks?.onRefreshPrStatus ?? app.onRefreshPrStatus;
   const isThreadActionBusy = (action: "stop" | "resolve" | "reopen" | "snooze" | "unsnooze"): boolean =>
@@ -63,7 +65,7 @@ export function renderThreadDetail(
   const diffSummary = thread.sessionID ? Diff.Summary(thread.sessionID) : null;
   const changedFilesCount = diffSummary ? diffSummary.files : 0;
   const changesLabel =
-    changedFilesCount > 0 ? `Cambios (${changedFilesCount})` : "Cambios";
+    changedFilesCount > 0 ? t(I18n, "detail.changesCount", { count: changedFilesCount }) : t(I18n, "detail.changes");
 
   // Reactive read only: typing re-runs this outer function, while each region
   // Memo below decides whether its own subtree rebuilds.
@@ -87,7 +89,7 @@ export function renderThreadDetail(
   const activeModelRef =
     formatModelRef(thread.model) || timeline.model || projectDefaultModel;
   const modelCatalog = Models.List();
-  const shortModelLabel = formatShortModelName(activeModelRef, modelCatalog);
+  const shortModelLabel = formatShortModelName(activeModelRef, modelCatalog, I18n);
   const modelAnchorKey = `thread-model-btn-${thread.id}`;
   const menuAnchorKey = `thread-more-menu-${thread.id}`;
 
@@ -97,21 +99,20 @@ export function renderThreadDetail(
     timeline.messages.find((item) => item.createdAt !== undefined && item.createdAt > 0)
       ?.createdAt ??
     (thread.createdAt > 0 ? thread.createdAt : thread.updatedAt);
-  const dayTimeLabel = formatDayTimeHeader(firstMsgTimestamp);
+  const dayTimeLabel = formatDayTimeHeader(firstMsgTimestamp, I18n);
   const sendingReply = app.isSendingReply();
   const hasReplyText = replyEditor.Text().trim().length > 0;
   const activeLabel =
     timeline.activeToolLabel ||
-    timeline.activeStep?.label ||
-    thread.subtitle ||
-    "Trabajando...";
+    displaySubtitle(timeline.activeStep?.label || thread.subtitle, I18n) ||
+    t(I18n, "detail.working");
   const elapsedSince =
     timeline.streamingStartedAt ??
     timeline.activeStep?.startedAt ??
     thread.updatedAt;
   const busyModel = app.getSettingModelThreadId() === thread.id;
   const busyDeleting = app.getDeletingThreadId() === thread.id;
-  const queuedLabel = formatQueuedLabel(thread, snap.threads);
+  const queuedLabel = formatQueuedLabel(thread, snap.threads, I18n);
   const prDigestValue = prDigest(thread);
   const nowMs = Date.now();
   const liveElapsedTick = app.getLiveElapsedTick();
@@ -125,8 +126,8 @@ export function renderThreadDetail(
             icon: "chevron-left",
             size: "small",
             variant: "ghost",
-            label: "Volver a hilos",
-            help: "Volver a la lista de hilos",
+            label: t(I18n, "detail.backToThreads"),
+            help: t(I18n, "detail.backHelp"),
             onPress: view.Handler(() => app.closeSelectedThread(snap.project.id)),
           }),
           statusIcon(thread.status),
@@ -146,8 +147,8 @@ export function renderThreadDetail(
           icon: "outline-dots",
           size: "small",
           variant: "ghost",
-          label: "Opciones del hilo",
-          help: "Opciones del hilo",
+          label: t(I18n, "detail.threadOptions"),
+          help: t(I18n, "detail.threadOptions"),
           disabled:
             busyDeleting ||
             isThreadActionBusy("stop") ||
@@ -160,7 +161,7 @@ export function renderThreadDetail(
             const items: MenuEntry[] = [
               {
                 id: "open-tab",
-                title: "Abrir en pestaña",
+                title: t(I18n, "detail.openInTab"),
                 icon: "square-arrow-top-right",
               },
             ];
@@ -168,7 +169,7 @@ export function renderThreadDetail(
             if ((thread.prUrl || thread.prNumber) && onRefreshPrStatus) {
               items.push({
                 id: "refresh-pr",
-                title: "Actualizar estado de PR",
+                title: t(I18n, "detail.refreshPr"),
                 icon: "refresh",
               });
             }
@@ -176,7 +177,7 @@ export function renderThreadDetail(
             if (thread.status === "working") {
               items.push({
                 id: "stop",
-                title: "Parar",
+                title: t(I18n, "detail.stop"),
                 icon: "stop",
               });
             }
@@ -184,13 +185,13 @@ export function renderThreadDetail(
             if (thread.status !== "resolved") {
               items.push({
                 id: "resolve",
-                title: "Resolver",
+                title: t(I18n, "detail.resolve"),
                 icon: "check",
               });
             } else {
               items.push({
                 id: "reopen",
-                title: "Reabrir",
+                title: t(I18n, "detail.reopen"),
                 icon: "refresh",
               });
             }
@@ -199,23 +200,23 @@ export function renderThreadDetail(
             if (thread.status !== "snoozed") {
               items.push({
                 id: "snooze-30",
-                title: "Posponer 30 min",
+                title: t(I18n, "detail.snooze30"),
                 icon: "clock",
               });
               items.push({
                 id: "snooze-120",
-                title: "Posponer 2 horas",
+                title: t(I18n, "detail.snooze120"),
                 icon: "clock",
               });
               items.push({
                 id: "snooze-720",
-                title: "Posponer hasta mañana (12h)",
+                title: t(I18n, "detail.snooze720"),
                 icon: "clock",
               });
             } else {
               items.push({
                 id: "unsnooze",
-                title: "Despertar ahora",
+                title: t(I18n, "detail.unsnooze"),
                 icon: "refresh",
               });
             }
@@ -223,7 +224,7 @@ export function renderThreadDetail(
             items.push({ kind: "separator" });
             items.push({
               id: "delete",
-              title: "Borrar hilo",
+              title: t(I18n, "detail.deleteThread"),
               icon: "trash",
               danger: true,
             });
@@ -232,7 +233,7 @@ export function renderThreadDetail(
               anchorKey: menuAnchorKey,
               side: "bottom",
               align: "end",
-              label: "Opciones del hilo",
+              label: t(I18n, "detail.threadOptions"),
               items,
             });
 
@@ -269,7 +270,7 @@ export function renderThreadDetail(
           value: threadSubTab,
           showLabels: true,
           items: [
-            { id: "chat", label: "Chat", icon: "speech-bubble" },
+            { id: "chat", label: t(I18n, "detail.chat"), icon: "speech-bubble" },
             { id: "changes", label: changesLabel, icon: "code-lines" },
           ],
           onChange: view.Handler((ev) => {
@@ -321,15 +322,15 @@ export function renderThreadDetail(
     const prFill = getPrPillFill(thread.prInfo);
     const prColor = getPrStatusColor(thread.prInfo);
     const prTone = getPrStatusTone(thread.prInfo);
-    const prBadgeText = formatPrBadgeText(thread.prNumber, thread.prInfo);
+    const prBadgeText = formatPrBadgeText(thread.prNumber, thread.prInfo, I18n);
     const prHelpParts: string[] = [];
     if (thread.prInfo?.title) prHelpParts.push(thread.prInfo.title);
     if (thread.prUrl) {
       prHelpParts.push(thread.prUrl);
     } else if (thread.prNumber !== undefined) {
-      prHelpParts.push(`Pull Request #${thread.prNumber}`);
+      prHelpParts.push(t(I18n, "detail.pullRequestNumber", { number: thread.prNumber }));
     } else {
-      prHelpParts.push("Pull Request");
+      prHelpParts.push(t(I18n, "detail.pullRequest"));
     }
     const prHelpText = prHelpParts.join(" — ");
     return ui.col({ w: "full", shrink: false, fill: "bg-base" }, [
@@ -397,7 +398,7 @@ export function renderThreadDetail(
             ui.field({
               key: `thread-reply-${thread.id}`,
               editor: replyEditor,
-              placeholder: "Responder en el hilo...",
+              placeholder: t(I18n, "detail.replyPlaceholder"),
               multiline: true,
               maxH: 96,
               onSubmit: view.Handler(() => app.submitThreadReply(thread, sessionId)),
@@ -406,13 +407,13 @@ export function renderThreadDetail(
           ...(showStopAction
             ? [
                 ui.button({
-                  text: isThreadActionBusy("stop") ? "Parando..." : "Parar",
+                  text: isThreadActionBusy("stop") ? t(I18n, "detail.stopping") : t(I18n, "detail.stop"),
                   icon: "stop",
                   size: "small",
                   variant: "outline",
                   disabled: isThreadActionBusy("stop"),
                   loading: isThreadActionBusy("stop"),
-                  help: "Detener ejecución del hilo",
+                  help: t(I18n, "detail.stopHelp"),
                   onPress: view.Handler(() => {
                     callbacks?.onStopThread?.(thread.id, sessionId);
                   }),
@@ -420,7 +421,7 @@ export function renderThreadDetail(
               ]
             : [
                 ui.button({
-                  text: "Enviar",
+                  text: t(I18n, "detail.send"),
                   icon: "arrow-up",
                   size: "small",
                   variant: "primary",
@@ -433,9 +434,9 @@ export function renderThreadDetail(
         ui.row({ w: "full", align: "center", justify: "between", gap: 8 }, [
           ui.row({ align: "center", gap: 6, grow: 1, shrink: true, minW: 0 }, [
             ui.row({ align: "center", gap: 4, shrink: false }, [
-              ui.keybind({ keys: "Mod+Enter", help: "Enviar mensaje" }),
+              ui.keybind({ keys: "Mod+Enter", help: t(I18n, "detail.sendMessage") }),
               ...(!thread.branch
-                ? [ui.text("Enviar", { size: 10, color: "text-weaker", noWrap: true })]
+                ? [ui.text(t(I18n, "detail.send"), { size: 10, color: "text-weaker", noWrap: true })]
                 : []),
             ]),
             ...(thread.branch
@@ -469,7 +470,7 @@ export function renderThreadDetail(
               disabled: busyModelNow,
               menuTrigger: true,
               shrink: false,
-              help: activeModelRef || "Seleccionar modelo del hilo",
+              help: activeModelRef || t(I18n, "detail.selectThreadModel"),
               onPress: view.Handler(() =>
                 app.openThreadModelPicker(
                   thread,
@@ -518,7 +519,7 @@ export function renderThreadDetail(
       [
         ui.row({ align: "center", gap: 6 }, [
           ui.icon("circle-exclamation", { size: 12, tone: "danger", shrink: false }),
-          ui.text("No se pudo cargar la conversación", {
+          ui.text(t(I18n, "detail.conversationLoadFailed"), {
             size: 12,
             weight: "semibold",
             color: "status-danger-strong",
@@ -536,7 +537,7 @@ export function renderThreadDetail(
         ui.row({ align: "center", gap: 6 }, [
           ui.button({
             key: `timeline-retry-${thread.id}`,
-            text: "Reintentar",
+            text: t(I18n, "detail.retry"),
             icon: "refresh",
             size: "small",
             variant: "outline",
@@ -580,6 +581,7 @@ export function renderThreadDetail(
             actionBusy: actionBusyDigest,
             liveElapsedTick,
             nowMs,
+          locale: localeId(I18n),
           }),
           bannersZone,
         ),
@@ -590,6 +592,7 @@ export function renderThreadDetail(
             error: timeline.error ?? "",
             loading: timeline.loading,
             hasMessages: timeline.messages.length > 0,
+          locale: localeId(I18n),
           }),
           errorZone,
         ),
@@ -605,19 +608,20 @@ export function renderThreadDetail(
             lastReportedSummary: thread.lastReportedSummary ?? "",
             goal: thread.goal ?? "",
             dayTimeLabel,
+          locale: localeId(I18n),
           }),
           messagesZone,
         ),
         view.Memo(
           `thread-streaming-${thread.id}`,
-          detailStreamingKey({ threadId: thread.id, streamingText }),
+          detailStreamingKey({ threadId: thread.id, streamingText, locale: localeId(I18n) }),
           streamingZone,
         ),
         ...(timeline.sessionMissing && !timeline.error
           ? [
               ui.row({ key: `session-archived-${thread.id}`, w: "full", align: "center", gap: 6, py: 2 }, [
                 ui.icon("info", { size: 11, color: "icon-weaker" }),
-                ui.text("Sesión archivada · escribe abajo para continuar este hilo.", {
+                ui.text(t(I18n, "detail.sessionArchived"), {
                   size: 11,
                   color: "text-weaker",
                   wrap: true,
@@ -633,6 +637,7 @@ export function renderThreadDetail(
             permissionsDigest: permissionsDigest(combinedPermissions),
             formsDigest: formsDigest(combinedForms),
             pendingPermissionBusy: permissionBusyDigest,
+          locale: localeId(I18n),
           }),
           cardsZone,
         ),
@@ -644,6 +649,7 @@ export function renderThreadDetail(
             activeLabel,
             elapsedSince,
             liveElapsedTick,
+          locale: localeId(I18n),
           }),
           liveZone,
         ),
@@ -667,6 +673,7 @@ export function renderThreadDetail(
         busyDeleting,
         prDigest: prDigestValue,
         actionBusy: actionBusyDigest,
+      locale: localeId(I18n),
       }),
       headerZone,
     ),
@@ -680,6 +687,7 @@ export function renderThreadDetail(
               diffRevision: app.getDiffRevision(),
               diffMode: Diff.Mode(),
               sessionMissing: timeline.sessionMissing,
+            locale: localeId(I18n),
             }),
             () => renderThreadChangesView(view, app, thread, timeline.sessionMissing),
           ),
@@ -700,6 +708,7 @@ export function renderThreadDetail(
         busyModel,
         prDigest: prDigestValue,
         actionBusy: actionBusyDigest,
+      locale: localeId(I18n),
       }),
       composerZone,
     ),

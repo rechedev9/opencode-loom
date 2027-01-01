@@ -1,3 +1,5 @@
+import { t, type Translator } from "./i18n.ts";
+
 export interface RpcFailureLike {
   readonly status: number;
   readonly error?: string;
@@ -29,8 +31,9 @@ export function classifyRpcFailure(res: RpcFailureLike): RpcFailureKind {
   return "error";
 }
 
-export function formatRpcBlockedMessage(res: RpcFailureLike): string {
-  return `RPC bloqueado (${res.status}): ${res.error ?? res.text ?? "sin detalle"}`;
+export function formatRpcBlockedMessage(res: RpcFailureLike, translator?: Translator): string {
+  if (!translator) return `RPC bloqueado (${res.status}): ${res.error ?? res.text ?? "sin detalle"}`;
+  return t(translator, "rpc.blocked", { status: res.status, detail: res.error ?? res.text ?? t(translator, "rpc.noDetail") });
 }
 
 export function formatRpcActionError(res: RpcFailureLike, fallbackMessage: string): string {
@@ -38,9 +41,9 @@ export function formatRpcActionError(res: RpcFailureLike, fallbackMessage: strin
   return detail ? detail : fallbackMessage;
 }
 
-export function repliedFalseErrorMessage(payload: unknown): string | null {
+export function repliedFalseErrorMessage(payload: unknown, translator?: Translator): string | null {
   if (typeof payload !== "object" || payload === null) return null;
   if (!("replied" in payload)) return null;
   if (payload.replied !== false) return null;
-  return "No se pudo entregar la respuesta: la sesión del hilo ya no está disponible. Escribe un mensaje para recuperarla.";
+  return translator ? t(translator, "rpc.deliverFailed") : "No se pudo entregar la respuesta: la sesión del hilo ya no está disponible. Escribe un mensaje para recuperarla.";
 }
